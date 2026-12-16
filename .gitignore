@@ -1,0 +1,14 @@
+node_modules/
+dist/
+test-results/
+live/*.tmp
+live/*.bak
+live/project.mid
+live/summary.txt
+live/session.json
+live/edit.json
+.smoke-live/
+
+live/project.json
+.env
+.env.*

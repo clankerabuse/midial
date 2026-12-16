@@ -1,0 +1,9 @@
+- [x] Seed, validation, analysis, assignment and span tests
+- [x] Shared editor, transport and undo
+- [x] Live folder, conflict handling and MIDI interchange
+- [x] Exact-pitch alternative shapes and note locks
+- [x] Browser verification and harness instructions
+- [ ] Extended voicing constraints and deterministic mood suggestions
+- [x] Drag timeline slots with fills, collapse panels, edit tablature and read staff notation
+- [x] Staff note entry, pitch and timing moves, deletion and piano key previews
+- [x] Timed tablature riffs, ringing arpeggios and same-string interval checks

@@ -1,0 +1,337 @@
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent,
+} from "react";
+import { renderAbc, type TuneObject } from "abcjs";
+import { Music, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
+import { bar, name, type Note } from "./music";
+import { notation } from "./notation";
+import { staffEdit, transposeSteps, type Target } from "./staff";
+import { staffLayout } from "./staffLayout";
+import { edit } from "./store";
+import { previewPitch } from "./audio";
+import type { ReaderProps } from "./Views";
+
+const size = 8;
+export default function Sheet({
+  p,
+  current,
+  choose,
+  tick,
+  run,
+}: ReaderProps & { run: (fn: () => void) => void }) {
+  const activePage = Math.floor((tick ?? current.start) / bar(p) / size);
+  const [page, setPage] = useState(activePage);
+  useEffect(
+    () => setPage(activePage),
+    [activePage, current.id, p, tick !== null],
+  );
+  const { abc, ranges, count, pages } = useMemo(
+    () => notation(p, page, size),
+    [p, page],
+  );
+  const ref = useRef<HTMLDivElement>(null),
+    score = useRef<TuneObject>(undefined);
+  const layout = useRef<ReturnType<typeof staffLayout>>(undefined);
+  const [failed, fail] = useState(false);
+  const [selected, select] = useState<Note>();
+  const note =
+    selected && current.notes.includes(selected) ? selected : undefined;
+  const [length, setLength] = useState(0);
+  const [hint, setHint] = useState<{ x: number; y: number; target: Target }>();
+  const drag = useRef<{
+    note: Note;
+    x: number;
+    y: number;
+    height: number;
+    row: Element;
+    last: number;
+  }>(undefined);
+  useLayoutEffect(() => {
+    drag.current = undefined;
+    setHint(undefined);
+    try {
+      score.current = renderAbc(ref.current!, abc, {
+        responsive: "resize",
+        staffwidth: 850,
+        foregroundColor: "#252233",
+        selectionColor: "#8250c8",
+        add_classes: true,
+        format: { stretchlast: 1 },
+      })[0];
+      layout.current = staffLayout(ref.current!, p, ranges);
+      fail(false);
+    } catch {
+      layout.current = undefined;
+      score.current = undefined;
+      fail(true);
+    }
+  }, [abc, ranges, p]);
+  const at = tick === null ? null : ranges.findLast((r) => r.tick <= tick);
+  useEffect(() => {
+    const hits = at ? [at] : ranges.filter((r) => r.id === current.id);
+    score.current?.engraver?.rangeHighlight(
+      hits[0]?.start ?? -1,
+      hits.at(-1)?.end ?? -1,
+    );
+    for (const [el, notes] of layout.current?.heads ?? []) {
+      el.classList.toggle("picked", !!note && notes.includes(note));
+      el.classList.toggle(
+        "unassigned",
+        notes.some((n) => n.string === undefined),
+      );
+    }
+  }, [at, ranges, current.id, note]);
+  function commit(old?: Note, target?: Target) {
+    run(() => {
+      const owner = old && p.events.find((c) => c.notes.includes(old));
+      if (old && !owner) throw Error("Select the note again");
+      const source =
+        owner && old
+          ? { id: owner.id, index: owner.notes.indexOf(old) }
+          : undefined;
+      let result!: ReturnType<typeof staffEdit>;
+      const next = edit((q) => {
+        result = staffEdit(q, source, target);
+      });
+      const address = result;
+      const updated =
+        address &&
+        next.events.find((c) => c.id === address.id)?.notes[address.index];
+      select(updated);
+      if (address) choose(address.id);
+      if (updated) previewPitch(updated.pitch);
+    });
+  }
+  function remove() {
+    if (note) commit(note);
+  }
+  function shift(delta: number) {
+    if (note)
+      commit(note, {
+        pitch: Math.max(0, Math.min(127, note.pitch + delta)),
+        tick: current.start + (note.offset ?? 0),
+      });
+  }
+  function down(e: PointerEvent<HTMLDivElement>) {
+    if (!layout.current || e.button !== 0) return;
+    const { heads, point, groups } = layout.current;
+    const pos = point(e.clientX, e.clientY);
+    if (!pos) return;
+    ref.current?.focus({ preventScroll: true });
+    const el = e.target as Element;
+    const group = el.closest(".abcjs-note,.abcjs-rest");
+    const candidates = heads.get(el);
+    if (!candidates) {
+      select(undefined);
+      const id = group && ranges[groups.indexOf(group)]?.id;
+      if (id) choose(id);
+      return;
+    }
+    const n = candidates[(candidates.indexOf(note!) + 1) % candidates.length];
+    const owner = p.events.find((c) => c.notes.includes(n))!;
+    choose(owner.id);
+    select(n);
+    previewPitch(n.pitch);
+    drag.current = {
+      note: n,
+      x: e.clientX,
+      y: e.clientY,
+      height: pos.height,
+      row: pos.row,
+      last: n.pitch,
+    };
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setHint(undefined);
+  }
+  function targetAt(x: number, y: number) {
+    const pos = layout.current?.point(x, y);
+    if (!pos) return;
+    const d = drag.current;
+    if (!d)
+      return {
+        pitch: pos.pitch,
+        tick: pos.tick,
+        length: length
+          ? Math.max(1, Math.round((4 * p.ppq) / length))
+          : undefined,
+      };
+    const horizontal = Math.abs(x - d.x) > 7 || pos.row !== d.row;
+    const owner = p.events.find((c) => c.notes.includes(d.note));
+    if (!owner) return;
+    return {
+      pitch: transposeSteps(
+        d.note.pitch,
+        Math.round(
+          pos.row === d.row ? (d.y - y) / pos.step : pos.height - d.height,
+        ),
+      ),
+      tick: horizontal ? pos.tick : owner.start + (d.note.offset ?? 0),
+    };
+  }
+  function move(e: PointerEvent<HTMLDivElement>) {
+    const target = targetAt(e.clientX, e.clientY);
+    const d = drag.current;
+    if (!d && layout.current?.heads.has(e.target as Element)) {
+      setHint(undefined);
+      return;
+    }
+    if (d && target && d.last !== target.pitch) {
+      previewPitch(target.pitch);
+      d.last = target.pitch;
+    }
+    setHint(target ? { x: e.clientX, y: e.clientY, target } : undefined);
+  }
+  function cancel() {
+    drag.current = undefined;
+    setHint(undefined);
+  }
+  function up(e: PointerEvent<HTMLDivElement>) {
+    const d = drag.current;
+    if (!d) return;
+    if (Math.hypot(e.clientX - d.x, e.clientY - d.y) < 2) {
+      cancel();
+      return;
+    }
+    const target = targetAt(e.clientX, e.clientY);
+    const owner = p.events.find((c) => c.notes.includes(d.note));
+    cancel();
+    if (
+      target &&
+      (target.pitch !== d.note.pitch ||
+        target.tick !== (owner?.start ?? 0) + (d.note.offset ?? 0))
+    )
+      commit(d.note, target);
+  }
+  return (
+    <section className="panel sheet">
+      <div className="heading">
+        <h2>
+          <Music />
+          Sheet music
+        </h2>
+        <select
+          aria-label="New note duration"
+          value={length}
+          onChange={(e) => setLength(+e.target.value)}
+        >
+          <option value={0}>To slot end</option>
+          {[1, 2, 4, 8, 16].map((n) => (
+            <option key={n} value={n}>
+              1/{n}
+            </option>
+          ))}
+        </select>
+        {note && (
+          <>
+            <strong>
+              {name(note.pitch)}
+              {note.locked
+                ? " · Locked"
+                : note.string === undefined
+                  ? " · Unassigned"
+                  : ""}
+            </strong>
+            <button
+              aria-label="Lower semitone"
+              disabled={note.locked}
+              onClick={() => shift(-1)}
+            >
+              ♭
+            </button>
+            <button
+              aria-label="Raise semitone"
+              disabled={note.locked}
+              onClick={() => shift(1)}
+            >
+              ♯
+            </button>
+            <button
+              aria-label="Delete note"
+              disabled={note.locked}
+              onClick={remove}
+            >
+              <Trash2 />
+            </button>
+          </>
+        )}
+        <div className="spacer" />
+        <button
+          aria-label="Previous measures"
+          disabled={!page || tick !== null}
+          onClick={() => {
+            select(undefined);
+            setPage(page - 1);
+          }}
+        >
+          <ChevronLeft />
+        </button>
+        <span>
+          Bars {page * size + 1}–{page * size + count}
+        </span>
+        <button
+          aria-label="Next measures"
+          disabled={page + 1 >= pages || tick !== null}
+          onClick={() => {
+            select(undefined);
+            setPage(page + 1);
+          }}
+        >
+          <ChevronRight />
+        </button>
+      </div>
+      <div className="paper">
+        <div
+          ref={ref}
+          tabIndex={0}
+          role="group"
+          aria-label="Editable staff"
+          onPointerDown={down}
+          onPointerMove={move}
+          onPointerUp={up}
+          onPointerCancel={cancel}
+          onPointerLeave={() => setHint(undefined)}
+          onDoubleClick={(e) => {
+            if (layout.current?.heads.has(e.target as Element)) return;
+            const target = targetAt(e.clientX, e.clientY);
+            if (target) commit(undefined, target);
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Escape") {
+              cancel();
+              select(undefined);
+              return;
+            }
+            if (!note) return;
+            if (["Delete", "Backspace"].includes(e.key)) remove();
+            else if (e.key === "ArrowUp" || e.key === "ArrowDown")
+              shift(e.key === "ArrowUp" ? 1 : -1);
+            else return;
+            e.preventDefault();
+          }}
+        />
+        {failed && (
+          <p>Could not map this score. Use Piano roll for exact notes.</p>
+        )}
+      </div>
+      {hint && (
+        <span
+          className={"staff-hint" + (drag.current ? " dragging" : "")}
+          style={{ left: hint.x, top: hint.y }}
+        >
+          {name(hint.target.pitch)} · Bar{" "}
+          {1 + Math.floor(hint.target.tick / bar(p))} · Beat{" "}
+          {1 + +((hint.target.tick % bar(p)) / p.ppq).toFixed(2)}
+        </span>
+      )}
+      <div className="caption">
+        Double-click to add · Drag a notehead to move · ↑ ↓ semitone · Delete to
+        remove · Guitar, sounding one octave lower · 1/16 grid
+      </div>
+    </section>
+  );
+}
