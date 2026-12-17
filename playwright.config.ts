@@ -8,7 +8,7 @@ export default defineConfig({
   },
   webServer: {
     command: "npm run dev -- --port 5198 --strictPort --bypass-lock",
-    env: { MIDIAL_DIR: ".smoke-live" },
+    env: { MIDIAL_DIR: ".smoke-live", MIDIAL_CHAT_TEST: "1" },
     url: "http://127.0.0.1:5198",
   },
 });

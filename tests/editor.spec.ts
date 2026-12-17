@@ -7,14 +7,31 @@ const disk = () => read(readFileSync(file, "utf8"));
 test.beforeEach(async ({ page }) => {
   writeFileSync(file, JSON.stringify(seed()));
   await page.goto("/");
+  await expect(page.getByRole("tab").first()).toHaveText("Piano roll");
+  await expect(page.getByRole("tab").first()).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(page.getByRole("tab")).toHaveCount(4);
+  await expect(page.getByRole("tab", { name: "Split" })).toHaveCount(0);
+  await expect(page.locator(".progress")).toHaveCount(0);
+  const add = page.getByLabel("Widgets", { exact: true });
+  await add.click();
+  for (const name of ["Progression", "Inspector"])
+    await page.getByRole("checkbox", { name, exact: true }).check();
+  await add.click();
   await expect(page.getByText("Live files", { exact: true })).toBeVisible();
 });
 test("tab, audition, roll, undo and live files share notes", async ({
   page,
 }) => {
+  const view = (name: string) =>
+    page.getByRole("tab", { name, exact: true }).click();
+  await view("Fretboard");
   const fret = page.getByLabel("G3 fret", { exact: true });
   await fret.fill("7");
   await fret.press("Enter");
+  await view("Piano roll");
   const note = page.getByRole("button", { name: "c1 D4", exact: true });
   await expect(note).toBeVisible();
   await expect.poll(() => disk().events[0].notes.at(-1)?.pitch).toBe(62);
@@ -48,15 +65,19 @@ test("tab, audition, roll, undo and live files share notes", async ({
     1,
   );
   await page.getByLabel("Stop", { exact: true }).click();
+  await note.scrollIntoViewIfNeeded();
   const r = (await note.boundingBox())!;
   await page.mouse.move(r.x + 35, r.y + 6);
   await page.mouse.down();
   await page.mouse.move(r.x + 35, r.y + 20);
   await page.mouse.up();
+  await view("Fretboard");
   await expect(fret).toHaveValue("6");
   await page.getByLabel("Undo").click();
   await expect(fret).toHaveValue("7");
+  await view("Piano roll");
   await expect(note).toBeVisible();
+  await view("Fretboard");
   await expect(page.getByText("Live files", { exact: true })).toBeVisible();
   const q = disk();
   q.events[0].notes.at(-1)!.pitch = 63;
@@ -125,7 +146,7 @@ test("MIDI preview, fills, moving and duplicating chords", async ({ page }) => {
   await expect(page.locator(".pick")).toHaveCount(9);
   await page.getByLabel("Move left").click();
   await expect.poll(() => disk().events[1].role).toBe("fill");
-  await page.getByLabel("Duplicate").click();
+  await page.getByLabel("Duplicate", { exact: true }).click();
   await expect(page.locator(".pick")).toHaveCount(11);
   await page.getByLabel("Delete chord").click();
   await expect(page.locator(".pick")).toHaveCount(9);
@@ -187,9 +208,11 @@ test("previews each pitch before committing, with optional chord and persistent 
   await sound.selectOption("Nylon guitar");
   expect(await pitches()).toHaveLength(12);
   await page.reload();
+
   await expect(full).toBeChecked();
   await expect(sound).toHaveValue("Nylon guitar");
   await full.uncheck();
+  await page.getByRole("tab", { name: "Fretboard" }).click();
   await page.getByLabel("G3 fret", { exact: true }).fill("6");
   await page.getByLabel("G3 fret", { exact: true }).press("Enter");
   await expect.poll(() => disk().events[0].notes.at(-1)?.pitch).toBe(61);
@@ -218,11 +241,14 @@ test("dragging a slot moves its fill and undo restores the timeline", async ({
 });
 test("collapse panels and edit across reader views", async ({ page }) => {
   const tab = (name: string) => page.getByRole("tab", { name, exact: true });
+  await tab("Fretboard").click();
   await page.getByLabel("Collapse fretboard").click();
   await expect(page.locator(".neck")).toBeHidden();
+  await page.getByLabel("Expand fretboard").click();
+  await tab("Piano roll").click();
   await page.getByLabel("Collapse piano roll").click();
   await expect(page.locator(".scroll")).toBeHidden();
-  await page.getByLabel("Expand fretboard").click();
+
   await page.getByLabel("Expand piano roll").click();
   await expect(page.locator(".scroll")).toBeVisible();
   await tab("Sheet music").click();
@@ -248,8 +274,19 @@ test("staff entry, dragging, deletion and undo update the same notes", async ({
     page.getByRole("tab", { name, exact: true }).click();
   await view("Sheet music");
   const staff = page.locator(".abcjs-staff").nth(1);
+  await staff.scrollIntoViewIfNeeded();
   const r = (await staff.boundingBox())!;
-  await page.mouse.dblclick(r.x + 80, r.y + r.height - 1);
+  const firstBar = (await page
+    .locator(".abcjs-staff-wrapper")
+    .nth(1)
+    .locator(".abcjs-bar")
+    .first()
+    .boundingBox())!;
+  const startX = r.x + r.height * 1.5;
+  await page.mouse.dblclick(
+    startX + (firstBar.x - startX) / 8,
+    r.y + r.height - 1,
+  );
   await expect.poll(() => disk().events[5].notes[0]?.pitch).toBe(52);
   const head = page.locator(".abcjs-notehead.picked").first();
   const box = (await head.boundingBox())!;
@@ -266,8 +303,9 @@ test("staff entry, dragging, deletion and undo update the same notes", async ({
   await expect.poll(() => disk().events[5].notes[0]?.pitch).toBe(56);
   await view("Tablature");
   await expect(page.getByLabel("Slot 5 tick 240 D3 fret")).toHaveValue("6");
-  await view("Split");
+  await view("Fretboard");
   await expect(page.getByLabel("D3 fret", { exact: true })).toHaveValue("6");
+  await view("Piano roll");
   await expect(
     page.getByRole("button", { name: "c6 G#3", exact: true }),
   ).toBeVisible();
@@ -408,4 +446,197 @@ test("32nd notes stay separate in sheet music and tab undo", async ({
   await expect
     .poll(() => disk().events[5].notes.map((n) => n.offset ?? 0))
     .toEqual([0, 120]);
+});
+test("automatic GPT requests persist and receive replies", async ({ page }) => {
+  const text = "Keep the bass " + Date.now();
+  await page.getByRole("button", { name: "Chat" }).click();
+  await page.getByLabel(/Automatic replies/).check();
+  await page.getByLabel("Message for GPT").fill(text);
+  await page.getByLabel("Message for GPT").press("Enter");
+  await expect(page.getByText(text)).toBeVisible();
+  const request = JSON.parse(
+    readFileSync(".smoke-live/requests.json", "utf8"),
+  ).at(-1);
+  expect(request.eventId).toBe("c1");
+  await expect(page.getByText("Try a pedal tone").last()).toBeVisible();
+  expect(disk().tempo).toBe(90);
+  await page.getByRole("tab", { name: "Piano roll" }).click();
+  await page.evaluate(() => {
+    const create = AudioContext.prototype.createOscillator;
+    const played: number[] = [];
+    Object.assign(window, { played });
+    AudioContext.prototype.createOscillator = function () {
+      const osc = create.call(this),
+        start = osc.start.bind(osc);
+      osc.start = (at) => {
+        played.push(osc.frequency.value);
+        start(at);
+      };
+      return osc;
+    };
+  });
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  await expect
+    .poll(() => page.evaluate(() => (window as any).played[0]))
+    .toBeCloseTo(440);
+  expect(disk().events[0].notes.map((n) => n.pitch)).toEqual([43, 50, 61]);
+  await expect(
+    page.getByRole("button", { name: "Stop Preview" }),
+  ).toBeVisible();
+  expect(disk().tempo).toBe(90);
+  await page.getByRole("button", { name: "Original", exact: true }).click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        (window as any).played.some((hz: number) => Math.abs(hz - 98) < 0.1),
+      ),
+    )
+    .toBe(true);
+  await page.getByRole("button", { name: "Stop Original" }).click();
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(() => disk().tempo).toBe(103);
+  await page.getByLabel("Undo").click();
+  await expect.poll(() => disk().tempo).toBe(90);
+  await page.reload();
+  await page.getByRole("button", { name: "Chat" }).click();
+  await expect(page.getByText(text)).toBeVisible();
+  await expect(page.getByText("Try a pedal tone").last()).toBeVisible();
+});
+test("blank continuous MIDI timeline and optional tools", async ({ page }) => {
+  await page.getByRole("button", { name: "New", exact: true }).click();
+  await page.getByRole("button", { name: "Blank piano roll" }).click();
+  await expect.poll(() => disk().events.length).toBe(1);
+  await expect(page.locator(".grid .note")).toHaveCount(0);
+  const menu = page.getByLabel("Widgets", { exact: true });
+  await menu.click();
+  for (const name of ["Inspector", "Progression", "Harmony", "Scale guide"])
+    await page.getByRole("checkbox", { name, exact: true }).click();
+  await menu.click();
+  await page.getByLabel("Scale mode").selectOption("Dorian");
+  await expect(page.locator(".scale-row.tonic").first()).toBeAttached();
+  const r = (await page.locator(".grid").boundingBox())!;
+  await page.mouse.dblclick(r.x + r.width * 0.55, r.y + 67 * 14 + 7);
+  await expect.poll(() => disk().events[0].notes[0]?.offset).toBe(3840);
+  await expect(page.locator(".harmony").first()).toContainText("C4");
+  await page.getByRole("button", { name: "Seek bar 3" }).press("Enter");
+  await expect(page.locator(".cursor")).toBeVisible();
+  await page.getByLabel("Add a bar").click();
+  await expect.poll(() => disk().events[0].duration).toBe(9600);
+  await page.reload();
+  await expect(page.locator(".progress")).toHaveCount(0);
+  await expect(page.getByLabel("Scale mode")).toBeVisible();
+});
+test("track edits, widget layout and persistence", async ({ page }) => {
+  const add = page.getByLabel("Widgets", { exact: true });
+  await expect(page.locator("header .add-view")).toBeVisible();
+  await expect(page.locator("header .transport")).toBeVisible();
+  await expect(page.locator('[data-widget="Transport"]')).toHaveCount(0);
+  await expect(page.locator(".studio .track-list")).toBeVisible();
+  await page.getByRole("button", { name: "Duplicate track" }).click();
+  await expect(page.getByLabel("Edit track 2")).toHaveAttribute(
+    "aria-pressed",
+    "true",
+  );
+  await page.getByLabel("Track 2 name").fill("Lead");
+  await page.getByLabel("Track 2 name").press("Enter");
+  const first = page.locator('[data-widget="Track 1"]'),
+    second = page.locator('[data-widget="Track 2"]');
+  await expect(first.locator(".scroll")).toBeInViewport();
+  await expect(second.locator(".scroll")).toBeInViewport();
+  const original = first.getByRole("button", { name: "c1 C#4", exact: true });
+  await expect(original).toBeInViewport();
+  await original.press("ArrowUp");
+  await expect(
+    first.getByRole("button", { name: "c1 D4", exact: true }),
+  ).toBeVisible();
+  await expect(
+    second.getByRole("button", { name: "c1 C#4", exact: true }),
+  ).toBeVisible();
+  await page.getByLabel("Undo", { exact: true }).click();
+  await expect(original).toBeVisible();
+  await second.getByRole("tab", { name: "Fretboard" }).click();
+  const fret = second.getByLabel("G3 fret", { exact: true });
+  await fret.fill("7");
+  await fret.press("Enter");
+  await expect.poll(() => disk().events[0].notes.at(-1)?.pitch).toBe(62);
+  await expect(
+    first.getByRole("button", { name: "c1 C#4", exact: true }),
+  ).toBeVisible();
+  await first.getByRole("tab", { name: "Tablature" }).click();
+  await expect(first.getByLabel("Slot 1 G3 fret")).toHaveValue("6");
+  await expect(fret).toHaveValue("7");
+  await first.getByRole("tab", { name: "Piano roll" }).click();
+  await second.getByRole("tab", { name: "Piano roll" }).click();
+  await page.getByLabel("Play", { exact: true }).click();
+  await first.getByRole("button", { name: "c1 C#4", exact: true }).click();
+  await expect(page.getByLabel("Pause", { exact: true })).toBeVisible();
+  await page.getByLabel("Stop", { exact: true }).click();
+  await first.getByTitle("Zoom in").click();
+  await first.locator(".scroll").evaluate((el) => (el.scrollLeft = 230));
+  await expect
+    .poll(() => second.locator(".scroll").evaluate((el) => el.scrollLeft))
+    .toBeCloseTo(230, 0);
+  await page.getByLabel("Edit track 2").click();
+  await second.getByRole("tab", { name: "Fretboard" }).click();
+  await add.click();
+  await page.getByRole("checkbox", { name: "Two columns" }).check();
+  await add.click();
+  await expect
+    .poll(async () =>
+      Math.abs(
+        (await first.boundingBox())!.y - (await second.boundingBox())!.y,
+      ),
+    )
+    .toBeLessThan(2);
+  await page.getByLabel("Rename Inspector widget").fill("Band");
+  await page.getByLabel("Rename Inspector widget").press("Enter");
+  await page
+    .getByLabel("Move Inspector")
+    .dragTo(page.getByLabel("Move Progression"));
+  await expect(page.locator("main > .board .tile").first()).toHaveAttribute(
+    "data-widget",
+    "Inspector",
+  );
+  const tile = page.locator('[data-widget="Inspector"]');
+  const handle = page.getByLabel("Resize Inspector");
+  await handle.scrollIntoViewIfNeeded();
+  const before = (await tile.boundingBox())!;
+  const rect = (await handle.boundingBox())!;
+  await page.mouse.move(rect.x + 5, rect.y + 5);
+  await page.mouse.down();
+  await page.mouse.move(rect.x - 300, rect.y + 90, { steps: 5 });
+  await page.mouse.up();
+  await page.reload();
+  await expect(page.getByLabel("Rename Inspector widget")).toHaveValue("Band");
+  expect((await tile.boundingBox())!.width).toBeLessThan(before.width - 200);
+  await expect(page.getByLabel("Track 2 name")).toHaveValue("Lead");
+  await expect(second.getByRole("tab", { name: "Fretboard" })).toHaveAttribute(
+    "aria-selected",
+    "true",
+  );
+  await expect(first.locator(".scroll")).toBeVisible();
+  await second.getByLabel("Collapse 2 · Lead panel").click();
+  await expect(fret).toHaveCount(0);
+  await second.getByLabel("Expand 2 · Lead panel").click();
+  await expect(fret).toHaveValue("7");
+});
+test("manual ChatGPT handoff previews without network", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.getByRole("button", { name: "Chat", exact: true }).click();
+  await page.getByLabel("Message for GPT").fill("Set tempo to 108");
+  await page.getByText("Copy ChatGPT prompt", { exact: true }).click();
+  await page.getByLabel("ChatGPT reply").fill(
+    JSON.stringify({
+      answer: "Change tempo to 108",
+      proposal: { changes: { tempo: 108 } },
+    }),
+  );
+  await page.getByText("Load reply", { exact: true }).click();
+  await page.getByRole("button", { name: "Preview", exact: true }).click();
+  expect(disk().tempo).toBe(90);
+  await page.getByRole("button", { name: "Apply changes" }).click();
+  await expect.poll(() => disk().tempo).toBe(108);
 });

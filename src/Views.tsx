@@ -1,11 +1,4 @@
-import {
-  Copy,
-  Guitar,
-  ListMusic,
-  Music,
-  PanelsTopLeft,
-  Piano,
-} from "lucide-react";
+import { Plus, Copy, Guitar, ListMusic, Music, Piano } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import {
   active,
@@ -20,59 +13,196 @@ import {
 } from "./music";
 
 const views = {
-  Split: PanelsTopLeft,
-  Fretboard: Guitar,
   "Piano roll": Piano,
+
+  Fretboard: Guitar,
   Tablature: ListMusic,
   "Sheet music": Music,
 };
 export type View = keyof typeof views;
+const widgets = [
+  "Progression",
+  "Inspector",
+  "Harmony",
+  "Scale guide",
+  "Editing tips",
+] as const;
+export type Widget = (typeof widgets)[number];
+export function loadViews(): View[] {
+  try {
+    const stored = JSON.parse(localStorage.getItem("midial-views") ?? "[]");
+    if (Array.isArray(stored))
+      return stored
+        .slice(0, 15)
+        .map((v) => (Object.hasOwn(views, v) ? v : "Piano roll"));
+  } catch {}
+  return [];
+}
+type Layout = { panels: Widget[]; columns?: boolean; hideRail?: boolean };
+export function loadLayout(): Layout {
+  try {
+    const saved = JSON.parse(localStorage.getItem("midial-layout") || "null");
+    if (saved)
+      return {
+        columns: saved.columns === true,
+        hideRail: saved.hideRail === true,
+        panels: widgets.filter((w) => saved.panels.includes(w)),
+      };
+  } catch {}
+  return { panels: [] };
+}
 export function Views({
   view,
   select,
+  index,
 }: {
   view: View;
   select: (v: View) => void;
+  index: number;
 }) {
   return (
-    <div className="views" role="tablist" aria-label="Editor view">
-      {(Object.keys(views) as View[]).map((key, index) => {
-        const Icon = views[key];
-        return (
-          <button
-            key={key}
-            role="tab"
-            aria-controls="workspace"
-            aria-selected={key === view}
-            tabIndex={key === view ? 0 : -1}
-            onClick={() => select(key)}
-            onKeyDown={(ev) => {
-              const tabs = ev.currentTarget.parentElement!.children;
-              const next =
-                ev.key === "ArrowRight"
-                  ? index + 1
-                  : ev.key === "ArrowLeft"
-                    ? index - 1
-                    : ev.key === "Home"
-                      ? 0
-                      : ev.key === "End"
-                        ? tabs.length - 1
-                        : null;
-              if (next === null) return;
-              ev.preventDefault();
-              const tab = tabs[
-                (next + tabs.length) % tabs.length
-              ] as HTMLButtonElement;
-              tab.focus();
-              tab.click();
-            }}
-          >
-            <Icon />
-            {key}
-          </button>
-        );
-      })}
+    <div className="workspace-bar">
+      <div className="views" role="tablist" aria-label="Editor view">
+        {(Object.keys(views) as View[]).map((key, i) => {
+          const chosen = key === view,
+            Icon = views[key];
+          return (
+            <button
+              key={key}
+              title={key}
+              aria-label={key}
+              role="tab"
+              aria-controls={"workspace-" + index}
+              aria-selected={chosen}
+              tabIndex={chosen ? 0 : -1}
+              onClick={() => select(key)}
+              onKeyDown={(ev) => {
+                const tabs = ev.currentTarget.parentElement!.children;
+                const next =
+                  ev.key === "ArrowRight"
+                    ? i + 1
+                    : ev.key === "ArrowLeft"
+                      ? i - 1
+                      : ev.key === "Home"
+                        ? 0
+                        : ev.key === "End"
+                          ? tabs.length - 1
+                          : null;
+                if (next === null) return;
+                ev.preventDefault();
+                const tab = tabs[
+                  (next + tabs.length) % tabs.length
+                ] as HTMLButtonElement;
+                tab.focus();
+                tab.click();
+              }}
+            >
+              <Icon />
+              <span>{key}</span>
+            </button>
+          );
+        })}
+      </div>
     </div>
+  );
+}
+export function Widgets({
+  layout,
+  save,
+  reset,
+}: {
+  layout: Layout;
+  save: (value: Layout) => void;
+  reset: () => void;
+}) {
+  const menu = useRef<HTMLDetailsElement>(null);
+  useEffect(() => {
+    function dismiss(e: Event) {
+      if (menu.current && !menu.current.contains(e.target as Node))
+        menu.current.open = false;
+    }
+    document.addEventListener("pointerdown", dismiss);
+    document.addEventListener("focusin", dismiss);
+    return () => {
+      document.removeEventListener("pointerdown", dismiss);
+      document.removeEventListener("focusin", dismiss);
+    };
+  }, []);
+
+  return (
+    <details
+      ref={menu}
+      onToggle={(e) => {
+        const node = e.currentTarget;
+        if (node.open) {
+          const popup = node.querySelector<HTMLElement>(".layout-menu")!;
+          popup.style.left =
+            Math.max(
+              0,
+              Math.min(
+                node.offsetLeft - 10,
+                node.parentElement!.clientWidth - popup.offsetWidth,
+              ),
+            ) + "px";
+        }
+      }}
+      className="add-view"
+      onKeyDown={(e) => {
+        if (e.key === "Escape") {
+          menu.current!.open = false;
+          menu.current!.querySelector("summary")?.focus();
+        }
+      }}
+    >
+      <summary aria-label="Widgets" title="Customize workspace">
+        <Plus /> Widgets
+      </summary>
+      <div className="layout-menu panel">
+        <small>Workspace</small>
+        <label>
+          <input
+            type="checkbox"
+            checked={!layout.hideRail}
+            onChange={() => save({ ...layout, hideRail: !layout.hideRail })}
+          />
+          Track sidebar
+        </label>
+        <label>
+          <input
+            type="checkbox"
+            checked={!!layout.columns}
+            onChange={() => save({ ...layout, columns: !layout.columns })}
+          />
+          Two columns
+        </label>
+        <small>Widgets</small>
+        {widgets.map((w) => (
+          <label key={w}>
+            <input
+              type="checkbox"
+              checked={layout.panels.includes(w)}
+              onChange={() =>
+                save({
+                  ...layout,
+                  panels: layout.panels.includes(w)
+                    ? layout.panels.filter((x) => x !== w)
+                    : [...layout.panels, w],
+                })
+              }
+            />
+            {w}
+          </label>
+        ))}
+        <button
+          onClick={() => {
+            reset();
+            menu.current!.open = false;
+          }}
+        >
+          Reset layout
+        </button>
+      </div>
+    </details>
   );
 }
 export type ReaderProps = {

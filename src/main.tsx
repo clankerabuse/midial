@@ -1,7 +1,19 @@
-import { Tablature, Views, type View } from "./Views";
+import { Board } from "./Board";
+import { Tracks } from "./Tracks";
+import {
+  Tablature,
+  Widgets,
+  Views,
+  loadViews,
+  loadLayout,
+  type View,
+} from "./Views";
+import { Messages } from "./Messages";
+import { MessageSquare } from "lucide-react";
 import {
   lazy,
   Suspense,
+  useMemo,
   useState,
   useRef,
   useEffect,
@@ -38,6 +50,10 @@ import {
   Headphones,
 } from "lucide-react";
 import {
+  parts,
+  lanes,
+  enableTracks,
+  performance as mixNotes,
   active,
   attacks,
   onset,
@@ -45,11 +61,15 @@ import {
   analyze,
   bar,
   blank,
+  emptyProject,
+  seed,
+  sounds,
   check,
   drop,
   duration,
   ergo,
   fretEdit,
+  names,
   name,
   pc,
   pitches,
@@ -60,7 +80,16 @@ import {
   type Project,
 } from "./music";
 import { midi } from "./midi";
-import { edit, historyStep, resolveConflict, retry, useScore } from "./store";
+import {
+  edit,
+  editTrack,
+  selectTrack,
+  trackProject,
+  historyStep,
+  resolveConflict,
+  retry,
+  useScore,
+} from "./store";
 import { alternatives } from "./voicings";
 import {
   level,
@@ -168,16 +197,399 @@ function Modal({
     </dialog>
   );
 }
-function App() {
-  const [view, setView] = useState<View>("Split");
-  const [neckClosed, foldNeck] = useState(false),
+function Harmony({ p, at }: { p: Project; at: number }) {
+  const all = useMemo(() => mixNotes(p), [p]);
+  const notes = all.filter((n) => n.start <= at && at < n.start + n.length);
+  const chord = { ...blank("live"), notes };
+  const analysis = analyze(chord);
+  const tones = pitches(chord);
+  return (
+    <section className="panel harmony">
+      <Music2 />
+      Harmony{" "}
+      <strong>
+        {analysis.candidates.map((v) => v.label).join(" / ") || analysis.label}
+      </strong>
+      <span>{tones.map(name).join(" · ")}</span>
+      {tones.length > 1 && (
+        <span>
+          From bass ·{" "}
+          {[
+            ...new Set(
+              tones.map(
+                (t) =>
+                  [
+                    "1",
+                    "♭2",
+                    "2",
+                    "♭3",
+                    "3",
+                    "4",
+                    "♯4",
+                    "5",
+                    "♭6",
+                    "6",
+                    "♭7",
+                    "7",
+                  ][(t - tones[0]) % 12],
+              ),
+            ),
+          ].join(" ")}
+        </span>
+      )}
+    </section>
+  );
+}
+const scales = {
+  Major: [0, 2, 4, 5, 7, 9, 11],
+  Minor: [0, 2, 3, 5, 7, 8, 10],
+  Dorian: [0, 2, 3, 5, 7, 9, 10],
+  Lydian: [0, 2, 4, 6, 7, 9, 11],
+  Mixolydian: [0, 2, 4, 5, 7, 9, 10],
+  "Minor pentatonic": [0, 3, 5, 7, 10],
+  "Harmonic minor": [0, 2, 3, 5, 7, 8, 11],
+};
+const button = (
+  title: string,
+  icon: ReactNode,
+  click: () => void,
+  disabled = false,
+  cls = "",
+) => (
+  <button
+    className={cls}
+    title={title}
+    aria-label={title}
+    onClick={click}
+    disabled={disabled}
+  >
+    {icon}
+  </button>
+);
+const selectedTab = (p: Project) =>
+  summary({
+    ...p,
+    schemaVersion: 1,
+    selectedTrack: undefined,
+    tracks: ["Guitar"],
+  })
+    .split("\n")
+    .slice(-6)
+    .join("\n");
+
+function TrackEditor({
+  p,
+  index,
+  view,
+  cursor,
+  locate,
+  choose,
+  guide,
+  tick,
+  run,
+  focusTrack,
+  instrument,
+  tuning,
+  show,
+  message,
+  seek,
+  extent,
+  zoom,
+  setZoom,
+}: {
+  p: Project;
+  index: number;
+  view: View;
+  cursor?: { id: string; t: number };
+  locate: (id: string, t: number) => void;
+  choose: (id: string) => void;
+  guide?: number[];
+  tick: number | null;
+  run: (fn: () => void) => void;
+  focusTrack: (i: number, roll?: boolean, t?: number) => void;
+  instrument: string;
+  tuning: string;
+  show: (v: string) => void;
+  message: (v: string) => void;
+  seek: (t: number) => void;
+  extent: number;
+  zoom: number;
+  setZoom: (z: number) => void;
+}) {
+  const [page, setPage] = useState(0),
+    [neckClosed, foldNeck] = useState(false),
     [rollClosed, foldRoll] = useState(false);
+  const showNeck = view === "Fretboard",
+    cards = active(p),
+    c = cards.find((v) => v.id === cursor?.id) ?? cards[0],
+    i = p.events.indexOf(c),
+    m = index;
+  const times = attacks(c),
+    position =
+      cursor?.id === c.id && times.includes(cursor.t)
+        ? cursor.t
+        : (times[0] ?? 0),
+    shape = tab(c, position),
+    moment = { ...c, notes: c.notes.filter((n) => ringing(n, position)) };
+  const edit = (fn: (q: Project) => void) => editTrack(index, fn);
+  useEffect(() => {
+    setPage(
+      Math.max(0, Math.floor((Math.max(...shape.map((x) => x ?? 0)) - 1) / 12)),
+    );
+  }, [c.id, p.frets, position]);
+
+  const startFret = page * 12,
+    endFret = Math.min(startFret + 12, p.frets);
+
+  function fret(
+    s: number,
+    f: number | null,
+    index = i,
+    offset?: number,
+    step?: number,
+  ) {
+    const t =
+      offset ??
+      moment.notes.find((n) => n.string === s)?.offset ??
+      (shape[s] === null ? position : 0);
+    run(() => {
+      const next = edit((q) => fretEdit(q, q.events[index], s, f, t, step))
+        .events[index];
+      if (f !== null)
+        previewNotes(
+          next,
+          next.notes.findIndex((n) => n.string === s && onset(n) === t),
+        );
+    });
+  }
+
+  const copyTab = () =>
+    navigator.clipboard
+      .writeText(selectedTab(p))
+      .then(() => message("Tab copied"))
+      .catch(() => show("Export"));
+
+  return (
+    <div
+      id={"workspace-" + index}
+      role="tabpanel"
+      aria-label={view}
+      className="single"
+    >
+      <div
+        className={
+          "middle color" + (m % 4) + (showNeck && neckClosed ? " folded" : "")
+        }
+      >
+        {view === "Tablature" ? (
+          <Tablature
+            p={p}
+            current={c}
+            choose={choose}
+            locate={locate}
+            fret={fret}
+            copy={copyTab}
+            tick={tick}
+          />
+        ) : view === "Sheet music" ? (
+          <Suspense fallback={<p>Loading sheet music…</p>}>
+            <Sheet run={run} p={p} current={c} choose={choose} tick={tick} />
+          </Suspense>
+        ) : !showNeck ? null : (
+          <section className="panel guitar">
+            <div className="heading">
+              <button
+                aria-label={(neckClosed ? "Expand" : "Collapse") + " fretboard"}
+                aria-expanded={!neckClosed}
+                onClick={() => foldNeck(!neckClosed)}
+              >
+                {neckClosed ? <ChevronDown /> : <ChevronUp />}
+              </button>
+              <h2>
+                <Music2 />
+                Fretboard
+              </h2>
+              {times.length > 1 && (
+                <select
+                  aria-label="Fretboard attack"
+                  value={position}
+                  onChange={(e) => locate(c.id, +e.target.value)}
+                >
+                  {times.map((t) => (
+                    <option key={t} value={t}>
+                      Beat {+(1 + t / p.ppq).toFixed(3)}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <button
+                onClick={() => show("Guitar settings")}
+                className="raised"
+              >
+                {tuning}
+                <ChevronDown />
+              </button>
+              <div className="spacer" />
+              {button(
+                "Previous frets",
+                <ChevronLeft />,
+                () => setPage(page - 1),
+                !page,
+              )}
+              <span>
+                Frets {startFret + 1}–{endFret}
+              </span>
+              {button(
+                "Next frets",
+                <ChevronRight />,
+                () => setPage(page + 1),
+                endFret >= p.frets,
+              )}
+              <b className="divider" />
+              {button("Copy tab", <Copy />, copyTab)}
+              {button("Guitar settings", <Settings2 />, () =>
+                show("Guitar settings"),
+              )}
+            </div>
+            <div className="neck" hidden={neckClosed}>
+              <div className="string numbers">
+                <span>Tab</span>
+                <span /> <span>0</span>
+                {Array.from({ length: endFret - startFret }, (_, k) => (
+                  <span key={k}>{k + startFret + 1}</span>
+                ))}
+              </div>
+              {[5, 4, 3, 2, 1, 0].map((s) => (
+                <div
+                  key={s}
+                  className="string"
+                  style={
+                    {
+                      "--gauge": 1 + (5 - s) * 0.32 + "px",
+                    } as React.CSSProperties
+                  }
+                >
+                  <Field
+                    className={shape[s] === null ? "muted" : ""}
+                    label={name(p.tuning[s]) + " fret"}
+                    type="text"
+                    value={shape[s] ?? "×"}
+                    save={(v) =>
+                      fret(s, /^(x|×|-|)$/i.test(v) ? null : Number(v))
+                    }
+                  />
+                  <span>{pc(p.tuning[s])}</span>
+                  {Array.from({ length: endFret - startFret + 1 }, (_, k) => {
+                    const f = k ? startFret + k : 0,
+                      hit = f === shape[s];
+                    return (
+                      <button
+                        key={f}
+                        className={(k ? "wire" : "open") + (hit ? " hit" : "")}
+                        title={name(p.tuning[s]) + " fret " + f}
+                        onClick={() => fret(s, hit ? null : f)}
+                      >
+                        {hit ? (
+                          <b>{pc(p.tuning[s] + f)}</b>
+                        ) : !k ? (
+                          shape[s] === null ? (
+                            "×"
+                          ) : (
+                            "○"
+                          )
+                        ) : null}
+                        {((s === 3 && [3, 5, 7, 9].includes(f % 12)) ||
+                          ([2, 4].includes(s) && k > 0 && f % 12 === 0)) && (
+                          <i />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
+      </div>
+      {view === "Piano roll" && (
+        <>
+          <Roll
+            focusTrack={focusTrack}
+            zoom={zoom}
+            setZoom={setZoom}
+            extent={extent}
+            instrument={instrument}
+            guide={guide}
+            seek={(t) => {
+              seek(t);
+              const event = cards.findLast((v) => v.start <= t);
+              if (event) locate(event.id, t - event.start);
+            }}
+            locate={locate}
+            closed={rollClosed}
+            toggle={() => foldRoll(!rollClosed)}
+            p={p}
+            current={c}
+            choose={choose}
+            tick={tick}
+            run={run}
+          />
+        </>
+      )}
+    </div>
+  );
+}
+function App() {
+  const [root, setRoot] = useState(0),
+    [scale, setScale] = useState<keyof typeof scales>("Major");
+  const guide = scales[scale].map((n) => (n + root) % 12);
+  const [audible, setAudible] = useState<Project>();
+  const [layout, setLayout] = useState(loadLayout);
+  const panel = (w: (typeof layout.panels)[number]) =>
+    layout.panels.includes(w);
+  const [comparison, compare] = useState("");
+
+  const [chat, setChat] = useState(false);
+  const [modes, setModes] = useState<View[]>(loadViews);
+  useEffect(() => {
+    localStorage.setItem("midial-views", JSON.stringify(modes));
+  }, [modes]);
+
   const [dragging, drag] = useState(""),
     [over, hover] = useState("");
   const [sound, setSound] = useState(currentSound);
   const { p, status, issue, remote, ready, undo, redo } = useScore();
-  const [id, choose] = useState("c1"),
-    [modal, show] = useState(""),
+  const selected = p.selectedTrack ?? 0;
+  const view = modes[selected] ?? "Piano roll";
+  function setView(v: View, index = selected) {
+    setModes((prev) =>
+      Array.from({ length: parts(p).length }, (_, i) =>
+        i === index ? v : (prev[i] ?? "Piano roll"),
+      ),
+    );
+  }
+  const focused = useRef<Project | undefined>(undefined);
+  function focusTrack(index: number, roll = false, at?: number) {
+    if (roll) setView("Piano roll", index);
+    if (index !== selected)
+      run(() => {
+        const next = selectTrack(index);
+        if (!comparison && !(loop && solo)) focused.current = next;
+        if (at !== undefined) {
+          const target =
+            active(next).findLast((v) => v.start <= at) ?? next.events[0];
+          locate(target.id, Math.max(0, at - target.start), index);
+        }
+      });
+  }
+  const trackSound = parts(p)[selected].sound;
+  useEffect(() => {
+    if (trackSound && instruments.includes(trackSound)) {
+      selectSound(trackSound);
+      setSound(trackSound);
+    }
+  }, [trackSound, selected]);
+  const [modal, show] = useState(""),
     [notice, tell] = useState(""),
     [incoming, preview] = useState<Project>(),
     [guitar, setGuitar] = useState(true);
@@ -186,15 +598,20 @@ function App() {
     [metro, setMetro] = useState(false),
     [playing, setPlaying] = useState(false),
     [tick, setTick] = useState<number | null>(null);
-  const [page, setPage] = useState(0),
-    [solo, setSolo] = useState(false);
+  const [solo, setSolo] = useState(false);
   const frame = useRef(0),
     pos = useRef(0),
     timer = useRef(0);
-  const [cursor, setCursor] = useState({ id: "", t: 0 });
-  function locate(id: string, t: number) {
-    choose(id);
-    setCursor({ id, t });
+  const [positions, setPositions] = useState<
+    Record<number, { id: string; t: number }>
+  >({});
+  const cursor = positions[selected] ?? { id: "", t: 0 },
+    id = cursor.id;
+  function locate(id: string, t: number, index = selected) {
+    setPositions((prev) => ({ ...prev, [index]: { id, t } }));
+  }
+  function choose(id: string) {
+    locate(id, 0);
   }
   const cards = active(p),
     c = cards.find((v) => v.id === id) ?? cards[0],
@@ -207,8 +624,7 @@ function App() {
         : (times[0] ?? 0),
     moment = { ...c, notes: c.notes.filter((n) => ringing(n, position)) },
     e = ergo(moment, p),
-    notes = pitches(c),
-    shape = tab(c, position);
+    notes = pitches(c);
   const mains = p.events.filter((x) => x.role === "main"),
     parent = c.role === "main" ? c : p.events[i - 1],
     m = mains.indexOf(parent),
@@ -239,21 +655,56 @@ function App() {
   function halt(reset = true) {
     cancelAnimationFrame(frame.current);
     stop();
+    compare("");
+    setAudible(undefined);
     setPlaying(false);
     if (reset) {
       pos.current = 0;
       setTick(null);
     }
   }
+  function audition(project: Project, mode: string, ids: string[]) {
+    halt();
+    if (!mode || comparison === mode) return;
+    const events = active(project);
+    const targets = events.filter((v) => ids.includes(v.id));
+    const focus = targets.length ? targets : events;
+    const first = focus[0],
+      final = focus.at(-1)!;
+    const begin = first.start;
+    const end = Math.max(
+      final.start + duration(project, project.events.indexOf(final)),
+      ...focus.flatMap((v) =>
+        sounds(project, v).map((n) => n.start + n.length),
+      ),
+    );
+    const clock = start(project, events, begin, false, true);
+    compare(mode);
+    setAudible(project);
+    setPlaying(true);
+    const step = () => {
+      const t = clock(end);
+      if (t >= end) {
+        halt();
+        return;
+      }
+      setTick(Math.max(begin, t));
+      frame.current = requestAnimationFrame(step);
+    };
+    step();
+  }
   function play(one?: Chord) {
     if (playing && !one) {
-      halt(false);
+      halt(!!comparison);
       return;
     }
     halt(!!one);
     const list = one ? [one] : loop && solo ? [c] : cards;
     const final = one ?? (loop && solo ? c : last);
     const end = Math.max(
+      one || (loop && solo)
+        ? 0
+        : mixNotes(p).reduce((max, n) => Math.max(max, n.start + n.length), 0),
       final.start + duration(p, p.events.indexOf(final)),
       ...list.map((v) =>
         v.notes.reduce(
@@ -265,7 +716,13 @@ function App() {
     );
     const begin = list[0].start;
     function launch(offset: number) {
-      const now = start(p, list, offset, metro && !one);
+      const now = start(
+        p,
+        list,
+        offset,
+        metro && !one,
+        !one && !(loop && solo),
+      );
       setPlaying(true);
       function render() {
         const at = Math.max(begin, now(end));
@@ -283,7 +740,8 @@ function App() {
     launch(one || pos.current >= end ? begin : Math.max(begin, pos.current));
   }
   useEffect(() => {
-    halt();
+    if (focused.current !== p) halt();
+    focused.current = undefined;
   }, [p]);
   useEffect(() => {
     const card = document.querySelector<HTMLElement>(".card.selected");
@@ -295,12 +753,7 @@ function App() {
         strip.scrollLeft += rect.left - r.left;
     }
     import.meta.hot?.send("score:select", { id: c.id });
-  }, [c.id, c.start]);
-  useEffect(() => {
-    setPage(
-      Math.max(0, Math.floor((Math.max(...shape.map((x) => x ?? 0)) - 1) / 12)),
-    );
-  }, [c.id, p.frets, position]);
+  }, [c.id, c.start, selected]);
   useEffect(() => {
     const key = (ev: KeyboardEvent) => {
       const target = ev.target as HTMLInputElement;
@@ -315,9 +768,7 @@ function App() {
       }
       if (
         ev.code === "Space" &&
-        !(ev.target as HTMLElement).matches(
-          "[role=tab],.keys button,.sheet button",
-        )
+        !(ev.target as HTMLElement).matches("button,summary")
       ) {
         ev.preventDefault();
         play();
@@ -382,42 +833,23 @@ function App() {
     });
     choose(v.id);
   }
-  function fret(
-    s: number,
-    f: number | null,
-    index = i,
-    offset?: number,
-    step?: number,
-  ) {
-    const t =
-      offset ??
-      moment.notes.find((n) => n.string === s)?.offset ??
-      (shape[s] === null ? position : 0);
-    run(() => {
-      const next = edit((q) => fretEdit(q, q.events[index], s, f, t, step))
-        .events[index];
-      if (f !== null)
-        previewNotes(
-          next,
-          next.notes.findIndex((n) => n.string === s && onset(n) === t),
-        );
-    });
-  }
   function retune(t: number[]) {
     change((q) => {
       if (
-        q.events.some((v) =>
-          v.notes.some(
-            (n) =>
-              n.locked &&
-              n.string !== undefined &&
-              t[n.string] !== p.tuning[n.string],
-          ),
-        )
+        lanes(q)
+          .flatMap((l) => l.score.events)
+          .some((v) =>
+            v.notes.some(
+              (n) =>
+                n.locked &&
+                n.string !== undefined &&
+                t[n.string] !== p.tuning[n.string],
+            ),
+          )
       )
         throw Error("Locked notes prevent retuning");
       q.tuning = t;
-      for (const v of q.events)
+      for (const v of lanes(q).flatMap((l) => l.score.events))
         for (const n of v.notes)
           if (n.string !== undefined) n.pitch = t[n.string] + n.fret!;
     });
@@ -428,31 +860,33 @@ function App() {
       : p.tuning.join() === [40, ...drop.slice(1)].join()
         ? "Standard"
         : "Custom";
-  const startFret = page * 12,
-    endFret = Math.min(startFret + 12, p.frets);
-  const button = (
-    title: string,
-    icon: ReactNode,
-    click: () => void,
-    disabled = false,
-    cls = "",
-  ) => (
-    <button
-      className={cls}
-      title={title}
-      aria-label={title}
-      onClick={click}
-      disabled={disabled}
-    >
-      {icon}
-    </button>
+  const [resetKey, reset] = useState(0),
+    [zoom, setZoom] = useState(4);
+  const projects = useMemo(
+    () => parts(p).map((_, i) => trackProject(p, i)),
+    [p],
   );
-  const copyTab = () =>
-    navigator.clipboard
-      .writeText(summary(p).split("\n").slice(-6).join("\n"))
-      .then(() => message("Tab copied"))
-      .catch(() => show("Export"));
-  const showNeck = view === "Split" || view === "Fretboard";
+  const extent = useMemo(
+    () =>
+      Math.max(
+        ...projects.map((project) => {
+          const last = active(project).at(-1)!;
+          return last.start + duration(project, project.events.indexOf(last));
+        }),
+      ),
+    [projects],
+  );
+  function syncScroll(e: React.UIEvent<HTMLElement>) {
+    const src = e.target as HTMLElement;
+    if (!src.classList.contains("scroll")) return;
+    const range = src.scrollWidth - src.clientWidth;
+    if (!range) return;
+    e.currentTarget.querySelectorAll<HTMLElement>(".scroll").forEach((el) => {
+      const next = ((el.scrollWidth - el.clientWidth) * src.scrollLeft) / range;
+      if (el !== src && Math.abs(el.scrollLeft - next) > 1)
+        el.scrollLeft = next;
+    });
+  }
   return (
     <>
       <header>
@@ -461,56 +895,7 @@ function App() {
           Midial
         </div>
         <b className="divider" />
-        <Field
-          className="title"
-          label="Project title"
-          type="text"
-          value={p.title}
-          save={(v) => change((q) => (q.title = v))}
-        />
-        <Pencil size={13} />
-        <div className="spacer" />
-        <button
-          className={"sync " + (issue || remote ? "error" : "")}
-          onClick={() => show("Live files")}
-        >
-          <i />
-          {status}
-        </button>
-        <b className="divider" />
-        <button onClick={() => show("Import")}>
-          <Upload />
-          Import
-        </button>
-        <button className="raised" onClick={() => show("Export")}>
-          <Download />
-          Export
-          <ChevronDown />
-        </button>
-      </header>
-      {(issue || remote) && (
-        <aside>
-          {issue ||
-            "The file changed while you were editing. Choose which version to keep."}
-          {issue ? (
-            <button onClick={retry}>Retry</button>
-          ) : (
-            <>
-              <button onClick={() => resolveConflict(true)}>Use file</button>
-              <button onClick={() => resolveConflict(false)}>
-                Keep browser
-              </button>
-            </>
-          )}
-          <button
-            onClick={() => download("draft.json", JSON.stringify(p, null, 2))}
-          >
-            Save draft
-          </button>
-        </aside>
-      )}
-      <main>
-        <div className="transport panel">
+        <div className="transport">
           {button(
             playing ? "Pause" : "Play",
             playing ? (
@@ -577,27 +962,7 @@ function App() {
             false,
             metro ? "on" : "",
           )}
-          <div className="spacer" />
-          <label className="sound">
-            Sound
-            <select
-              aria-label="Sound"
-              value={sound}
-              onChange={(e) => {
-                selectSound(e.target.value);
-                setSound(e.target.value);
-                if (!playing)
-                  previewNotes(
-                    c.notes.length ? c : { ...c, notes: [{ pitch: 60 }] },
-                    0,
-                  );
-              }}
-            >
-              {instruments.map((key) => (
-                <option key={key}>{key}</option>
-              ))}
-            </select>
-          </label>
+
           <Volume2 />
           <input
             aria-label="Volume"
@@ -612,405 +977,536 @@ function App() {
           {button("Undo", <Undo2 />, () => historyStep(), !undo)}
           {button("Redo", <Redo2 />, () => historyStep(true), !redo)}
         </div>
-        <section className="progress">
-          <div className="heading">
-            <h2>
-              <Layers />
-              Progression
-            </h2>
-            <span className="count">{mains.length} slots</span>
-            <div className="spacer" />
-            {button("Move left", <ChevronLeft />, () => moveSlot(m, m - 1), !m)}
-            {button(
-              "Move right",
-              <ChevronRight />,
-              () => moveSlot(m, m + 1),
-              m === mains.length - 1,
-            )}
-            {button("Duplicate", <Copy />, () => arrange("duplicate"))}
-            {button(
-              "Delete chord",
-              <Trash2 />,
-              () => arrange("delete"),
-              mains.length === 1,
-            )}
-            <b className="divider" />
-            <button onClick={() => insert()}>
-              <Plus />
-              Add chord
-            </button>
-          </div>
-          <div className="cards">
-            {cards.map((v, k) => {
-              const j = mains.indexOf(v),
-                owner = j < 0 ? cards[k - 1] : v,
-                b = pitches(v)[0],
-                selected = c === v;
-              return (
-                <div
-                  key={v.id}
-                  draggable={j >= 0}
-                  onDragStart={(ev) => {
-                    if (j < 0) return;
-                    ev.dataTransfer.effectAllowed = "move";
-                    ev.dataTransfer.setData("text/plain", v.id);
-                    drag(v.id);
-                  }}
-                  onDragEnd={() => {
-                    drag("");
-                    hover("");
-                  }}
-                  onDragOver={(ev) => {
-                    if (source < 0) return;
-                    ev.preventDefault();
-                    ev.dataTransfer.dropEffect = "move";
-                    hover(owner.id);
-                    const strip = ev.currentTarget.parentElement!,
-                      rect = strip.getBoundingClientRect();
-                    if (ev.clientX < rect.left + 40) strip.scrollLeft -= 36;
-                    if (ev.clientX > rect.right - 40) strip.scrollLeft += 36;
-                  }}
-                  onDrop={(ev) => {
-                    if (source < 0) return;
-                    ev.preventDefault();
-                    moveSlot(source, mains.indexOf(owner));
-                    drag("");
-                    hover("");
-                  }}
-                  className={
-                    "card color" +
-                    (mains.indexOf(owner) % 4) +
-                    (owner.id === dragging
-                      ? " moving"
-                      : owner.id === over
-                        ? source < target
-                          ? " after"
-                          : " before"
-                        : "") +
-                    (selected ? " selected" : "") +
-                    (b === undefined ? " empty" : "") +
-                    (tick !== null &&
-                    tick >= v.start &&
-                    tick < v.start + duration(p, p.events.indexOf(v))
-                      ? " sounding"
-                      : "")
-                  }
-                >
-                  {j >= 0 && <GripVertical className="grip" aria-hidden />}
-                  <button
-                    title={
-                      j >= 0
-                        ? "Drag to reorder · Double-click for settings"
-                        : "Moves with the preceding slot"
-                    }
-                    className="pick"
-                    onClick={() => choose(v.id)}
-                    onDoubleClick={() => show("Chord settings")}
-                  >
-                    <small>{j < 0 ? "FILL" : num(j + 1)}</small>
-                    {b === undefined && !v.label ? (
-                      <Plus />
-                    ) : (
-                      <>
-                        <strong>{v.label || analyze(v).label}</strong>
-                        <span>
-                          {b === undefined ? "—" : name(b)} ·{" "}
-                          {
-                            +(
-                              duration(p, p.events.indexOf(v)) / bar(p)
-                            ).toFixed(2)
-                          }{" "}
-                          bar
-                          {duration(p, p.events.indexOf(v)) === bar(p)
-                            ? ""
-                            : "s"}
-                        </span>
-                      </>
-                    )}
-                  </button>
-                  {b !== undefined &&
-                    button(
-                      "Audition " + (k + 1),
-                      <Play fill="currentColor" />,
-                      () => {
-                        choose(v.id);
-                        play(v);
-                      },
-                      false,
-                      "mini",
-                    )}
-                </div>
-              );
-            })}
-          </div>
-        </section>
-        <Views
-          view={view}
-          select={(v) => {
-            setView(v);
-            if (v === "Fretboard" || v === "Split") foldNeck(false);
-            if (v === "Piano roll" || v === "Split") foldRoll(false);
+        <Widgets
+          layout={layout}
+          save={(next) => {
+            setLayout(next);
+            localStorage.setItem("midial-layout", JSON.stringify(next));
+          }}
+          reset={() => {
+            for (const key of [
+              "midial-layout",
+              "midial-board-v1",
+              "midial-tracks-v1",
+            ])
+              localStorage.removeItem(key);
+            setLayout(loadLayout());
+            setModes([]);
+            setZoom(4);
+            reset((n) => n + 1);
           }}
         />
-        <div
-          id="workspace"
-          role="tabpanel"
-          aria-label={view}
-          className={view === "Split" ? "split" : "single"}
-        >
-          <div
-            className={
-              "middle color" +
-              (m % 4) +
-              (showNeck && neckClosed ? " folded" : "")
-            }
+        <div className="spacer" />
+        <b className="divider" />
+        {import.meta.hot && (
+          <button
+            aria-expanded={chat}
+            aria-controls="chat"
+            onClick={() => setChat(!chat)}
           >
-            {view === "Tablature" ? (
-              <Tablature
-                p={p}
-                current={c}
-                choose={choose}
-                locate={locate}
-                fret={fret}
-                copy={copyTab}
-                tick={tick}
+            <MessageSquare />
+            Chat
+          </button>
+        )}
+        <button onClick={() => show("New project")}>New</button>
+        <button onClick={() => show("Import")}>
+          <Upload />
+          Import
+        </button>
+        <button className="raised" onClick={() => show("Export")}>
+          <Download />
+          Export
+          <ChevronDown />
+        </button>
+      </header>
+      {(issue || remote) && (
+        <aside>
+          {issue ||
+            "The file changed while you were editing. Choose which version to keep."}
+          {issue ? (
+            <button onClick={retry}>Retry</button>
+          ) : (
+            <>
+              <button onClick={() => resolveConflict(true)}>Use file</button>
+              <button onClick={() => resolveConflict(false)}>
+                Keep browser
+              </button>
+            </>
+          )}
+          <button
+            onClick={() => download("draft.json", JSON.stringify(p, null, 2))}
+          >
+            Save draft
+          </button>
+        </aside>
+      )}
+      <main className={chat ? "chat-open" : ""}>
+        <div
+          className={
+            "studio" +
+            (layout.columns ? " columns" : "") +
+            (layout.hideRail ? " no-rail" : "")
+          }
+        >
+          <div className="rail" hidden={layout.hideRail}>
+            <div className="project-line">
+              {" "}
+              <Field
+                className="title"
+                label="Project title"
+                type="text"
+                value={p.title}
+                save={(v) => change((q) => (q.title = v))}
               />
-            ) : view === "Sheet music" ? (
-              <Suspense fallback={<p>Loading sheet music…</p>}>
-                <Sheet
-                  run={run}
-                  p={p}
-                  current={c}
-                  choose={choose}
-                  tick={tick}
-                />
-              </Suspense>
-            ) : !showNeck ? null : (
-              <section className="panel guitar">
+              <Pencil size={13} />
+            </div>
+            <Tracks
+              p={p}
+              run={run}
+              focus={(i) => {
+                focusTrack(i);
+                document
+                  .querySelector('[data-widget="Track ' + (i + 1) + '"]')
+                  ?.scrollIntoView({ block: "nearest" });
+              }}
+              onDelete={(index) => {
+                setModes((prev) => prev.filter((_, i) => i !== index));
+                setPositions({});
+              }}
+              soundControl={
+                <label className="sound">
+                  Sound
+                  <select
+                    aria-label="Sound"
+                    value={sound}
+                    onChange={(e) => {
+                      selectSound(e.target.value);
+                      setSound(e.target.value);
+                      if (p.schemaVersion === 2)
+                        change((q) => {
+                          enableTracks(q)[selected].sound = e.target.value;
+                        });
+                      if (!playing)
+                        previewNotes(
+                          c.notes.length ? c : { ...c, notes: [{ pitch: 60 }] },
+                          0,
+                        );
+                    }}
+                  >
+                    {instruments.map((key) => (
+                      <option key={key}>{key}</option>
+                    ))}
+                  </select>
+                </label>
+              }
+            />
+            <button
+              className={"sync " + (issue || remote ? "error" : "")}
+              onClick={() => show("Live files")}
+            >
+              <i />
+              {status}
+            </button>
+          </div>
+          <section
+            className="editor"
+            aria-label="Instrument editor"
+            onScrollCapture={syncScroll}
+          >
+            <Board
+              key={resetKey}
+              headers={Object.fromEntries(
+                projects.map((project, index) => {
+                  const label = "Track " + (index + 1),
+                    track = parts(p)[index];
+                  return [
+                    label,
+                    {
+                      title: index + 1 + " · " + track.name,
+                      index,
+                      selected: index === selected,
+                      focus: () => focusTrack(index),
+                      controls: (
+                        <Views
+                          index={index}
+                          view={modes[index] ?? "Piano roll"}
+                          select={(v) => setView(v, index)}
+                        />
+                      ),
+                    },
+                  ];
+                }),
+              )}
+              items={Object.fromEntries(
+                projects.map((project, index) => [
+                  "Track " + (index + 1),
+                  <TrackEditor
+                    p={project}
+                    index={index}
+                    view={modes[index] ?? "Piano roll"}
+                    cursor={positions[index]}
+                    locate={(id, t) => locate(id, t, index)}
+                    choose={(id) => locate(id, 0, index)}
+                    guide={panel("Scale guide") ? guide : undefined}
+                    tick={tick}
+                    run={run}
+                    focusTrack={focusTrack}
+                    instrument={parts(p)[index].sound ?? sound}
+                    tuning={tuning}
+                    show={show}
+                    message={message}
+                    seek={(t) => {
+                      halt();
+                      pos.current = t;
+                      setTick(t);
+                    }}
+                    extent={extent}
+                    zoom={zoom}
+                    setZoom={setZoom}
+                  />,
+                ]),
+              )}
+            />
+          </section>
+        </div>
+        <Board
+          key={resetKey}
+          items={{
+            Progression: panel("Progression") && (
+              <section className="progress">
                 <div className="heading">
-                  <button
-                    aria-label={
-                      (neckClosed ? "Expand" : "Collapse") + " fretboard"
-                    }
-                    aria-expanded={!neckClosed}
-                    onClick={() => foldNeck(!neckClosed)}
-                  >
-                    {neckClosed ? <ChevronDown /> : <ChevronUp />}
-                  </button>
                   <h2>
-                    <Music2 />
-                    Fretboard
+                    <Layers />
+                    Progression
                   </h2>
-                  {times.length > 1 && (
-                    <select
-                      aria-label="Fretboard attack"
-                      value={position}
-                      onChange={(e) => locate(c.id, +e.target.value)}
-                    >
-                      {times.map((t) => (
-                        <option key={t} value={t}>
-                          Beat {+(1 + t / p.ppq).toFixed(3)}
-                        </option>
-                      ))}
-                    </select>
-                  )}
-                  <button
-                    onClick={() => show("Guitar settings")}
-                    className="raised"
-                  >
-                    {tuning}
-                    <ChevronDown />
-                  </button>
+                  <span className="count">{mains.length} slots</span>
                   <div className="spacer" />
                   {button(
-                    "Previous frets",
+                    "Move left",
                     <ChevronLeft />,
-                    () => setPage(page - 1),
-                    !page,
+                    () => moveSlot(m, m - 1),
+                    !m,
                   )}
-                  <span>
-                    Frets {startFret + 1}–{endFret}
-                  </span>
                   {button(
-                    "Next frets",
+                    "Move right",
                     <ChevronRight />,
-                    () => setPage(page + 1),
-                    endFret >= p.frets,
+                    () => moveSlot(m, m + 1),
+                    m === mains.length - 1,
+                  )}
+                  {button("Duplicate", <Copy />, () => arrange("duplicate"))}
+                  {button(
+                    "Delete chord",
+                    <Trash2 />,
+                    () => arrange("delete"),
+                    mains.length === 1,
                   )}
                   <b className="divider" />
-                  {button("Copy tab", <Copy />, copyTab)}
-                  {button("Guitar settings", <Settings2 />, () =>
-                    show("Guitar settings"),
-                  )}
+                  <button onClick={() => insert()}>
+                    <Plus />
+                    Add chord
+                  </button>
                 </div>
-                <div className="neck" hidden={neckClosed}>
-                  <div className="string numbers">
-                    <span>Tab</span>
-                    <span /> <span>0</span>
-                    {Array.from({ length: endFret - startFret }, (_, k) => (
-                      <span key={k}>{k + startFret + 1}</span>
-                    ))}
-                  </div>
-                  {[5, 4, 3, 2, 1, 0].map((s) => (
-                    <div
-                      key={s}
-                      className="string"
-                      style={
-                        {
-                          "--gauge": 1 + (5 - s) * 0.32 + "px",
-                        } as React.CSSProperties
-                      }
-                    >
-                      <Field
-                        className={shape[s] === null ? "muted" : ""}
-                        label={name(p.tuning[s]) + " fret"}
-                        type="text"
-                        value={shape[s] ?? "×"}
-                        save={(v) =>
-                          fret(s, /^(x|×|-|)$/i.test(v) ? null : Number(v))
+                <div className="cards">
+                  {cards.map((v, k) => {
+                    const j = mains.indexOf(v),
+                      owner = j < 0 ? cards[k - 1] : v,
+                      b = pitches(v)[0],
+                      selected = c === v;
+                    return (
+                      <div
+                        key={v.id}
+                        draggable={j >= 0}
+                        onDragStart={(ev) => {
+                          if (j < 0) return;
+                          ev.dataTransfer.effectAllowed = "move";
+                          ev.dataTransfer.setData("text/plain", v.id);
+                          drag(v.id);
+                        }}
+                        onDragEnd={() => {
+                          drag("");
+                          hover("");
+                        }}
+                        onDragOver={(ev) => {
+                          if (source < 0) return;
+                          ev.preventDefault();
+                          ev.dataTransfer.dropEffect = "move";
+                          hover(owner.id);
+                          const strip = ev.currentTarget.parentElement!,
+                            rect = strip.getBoundingClientRect();
+                          if (ev.clientX < rect.left + 40)
+                            strip.scrollLeft -= 36;
+                          if (ev.clientX > rect.right - 40)
+                            strip.scrollLeft += 36;
+                        }}
+                        onDrop={(ev) => {
+                          if (source < 0) return;
+                          ev.preventDefault();
+                          moveSlot(source, mains.indexOf(owner));
+                          drag("");
+                          hover("");
+                        }}
+                        className={
+                          "card color" +
+                          (mains.indexOf(owner) % 4) +
+                          (owner.id === dragging
+                            ? " moving"
+                            : owner.id === over
+                              ? source < target
+                                ? " after"
+                                : " before"
+                              : "") +
+                          (selected ? " selected" : "") +
+                          (b === undefined ? " empty" : "") +
+                          (tick !== null &&
+                          tick >= v.start &&
+                          tick < v.start + duration(p, p.events.indexOf(v))
+                            ? " sounding"
+                            : "")
                         }
-                      />
-                      <span>{pc(p.tuning[s])}</span>
-                      {Array.from(
-                        { length: endFret - startFret + 1 },
-                        (_, k) => {
-                          const f = k ? startFret + k : 0,
-                            hit = f === shape[s];
-                          return (
-                            <button
-                              key={f}
-                              className={
-                                (k ? "wire" : "open") + (hit ? " hit" : "")
-                              }
-                              title={name(p.tuning[s]) + " fret " + f}
-                              onClick={() => fret(s, hit ? null : f)}
-                            >
-                              {hit ? (
-                                <b>{pc(p.tuning[s] + f)}</b>
-                              ) : !k ? (
-                                shape[s] === null ? (
-                                  "×"
-                                ) : (
-                                  "○"
-                                )
-                              ) : null}
-                              {((s === 3 && [3, 5, 7, 9].includes(f % 12)) ||
-                                ([2, 4].includes(s) &&
-                                  k > 0 &&
-                                  f % 12 === 0)) && <i />}
-                            </button>
-                          );
-                        },
-                      )}
-                    </div>
-                  ))}
+                      >
+                        {j >= 0 && (
+                          <GripVertical className="grip" aria-hidden />
+                        )}
+                        <button
+                          title={
+                            j >= 0
+                              ? "Drag to reorder · Double-click for settings"
+                              : "Moves with the preceding slot"
+                          }
+                          className="pick"
+                          onClick={() => choose(v.id)}
+                          onDoubleClick={() => show("Chord settings")}
+                        >
+                          <small>{j < 0 ? "FILL" : num(j + 1)}</small>
+                          {b === undefined && !v.label ? (
+                            <Plus />
+                          ) : (
+                            <>
+                              <strong>{v.label || analyze(v).label}</strong>
+                              <span>
+                                {b === undefined ? "—" : name(b)} ·{" "}
+                                {
+                                  +(
+                                    duration(p, p.events.indexOf(v)) / bar(p)
+                                  ).toFixed(2)
+                                }{" "}
+                                bar
+                                {duration(p, p.events.indexOf(v)) === bar(p)
+                                  ? ""
+                                  : "s"}
+                              </span>
+                            </>
+                          )}
+                        </button>
+                        {b !== undefined &&
+                          button(
+                            "Audition " + (k + 1),
+                            <Play fill="currentColor" />,
+                            () => {
+                              choose(v.id);
+                              play(v);
+                            },
+                            false,
+                            "mini",
+                          )}
+                      </div>
+                    );
+                  })}
                 </div>
               </section>
-            )}
-            <section className="panel inspector">
-              <div className="heading">
-                <h2>
-                  <SlidersHorizontal />
-                  Inspector
-                </h2>
-                <div className="spacer" />
-                <button
-                  disabled={times.length > 1}
-                  title={
-                    times.length > 1
-                      ? "Shapes require a single attack"
-                      : undefined
-                  }
-                  className="raised"
-                  onClick={() => show("Fingerings")}
+            ),
+            Harmony: panel("Harmony") && (
+              <Harmony p={audible ?? p} at={tick ?? c.start + position} />
+            ),
+            "Scale guide": panel("Scale guide") && (
+              <section className="panel harmony">
+                Scale guide
+                <select
+                  aria-label="Scale root"
+                  value={root}
+                  onChange={(e) => setRoot(+e.target.value)}
                 >
-                  Shapes
-                </button>
-                {button("Chord settings", <Settings2 />, () =>
-                  show("Chord settings"),
-                )}
-              </div>
-              <div className="info">
-                <div className="chord">
-                  <strong>{c.label || a.label}</strong>
-                  <small>{c.label ? "Custom" : "Inferred"}</small>
+                  {names.map((n, j) => (
+                    <option key={n} value={j}>
+                      {n}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Scale mode"
+                  value={scale}
+                  onChange={(e) =>
+                    setScale(e.target.value as keyof typeof scales)
+                  }
+                >
+                  {Object.keys(scales).map((n) => (
+                    <option key={n}>{n}</option>
+                  ))}
+                </select>
+                <strong>{guide.map(pc).join(" · ")}</strong>
+              </section>
+            ),
+            Inspector: panel("Inspector") && (
+              <section className="panel inspector">
+                <div className="heading">
+                  <h2>
+                    <SlidersHorizontal />
+                    Inspector
+                  </h2>
                   <div className="spacer" />
-                  {button(
-                    "Audition chord",
-                    <Headphones />,
-                    () => play(c),
-                    !notes.length,
-                    "listen",
+                  <button
+                    disabled={times.length > 1}
+                    title={
+                      times.length > 1
+                        ? "Shapes require a single attack"
+                        : undefined
+                    }
+                    className="raised"
+                    onClick={() => show("Fingerings")}
+                  >
+                    Shapes
+                  </button>
+                  {button("Chord settings", <Settings2 />, () =>
+                    show("Chord settings"),
                   )}
                 </div>
-                <div className="pills">
-                  {notes.map((n, j) => (
-                    <span
-                      key={j}
-                      title={
-                        [
-                          "1",
-                          "♭2",
-                          "2",
-                          "♭3",
-                          "3",
-                          "4",
-                          "#4",
-                          "5",
-                          "♭6",
-                          "6",
-                          "♭7",
-                          "7",
-                        ][(n - a.root + 12) % 12]
-                      }
-                    >
-                      {name(n)}
-                    </span>
-                  ))}
-                </div>
-                <div className="metrics">
-                  <div>
-                    Bass<b>{notes.length ? name(notes[0]) : "—"}</b>
+                <div className="info">
+                  <div className="chord">
+                    <strong>{c.label || a.label}</strong>
+                    <small>{c.label ? "Custom" : "Inferred"}</small>
+                    <div className="spacer" />
+                    {button(
+                      "Audition chord",
+                      <Headphones />,
+                      () => play(c),
+                      !notes.length,
+                      "listen",
+                    )}
                   </div>
-                  <div>
-                    Span
-                    <b>
-                      {e.span} fret{e.span === 1 ? "" : "s"}
-                    </b>
+                  <div className="pills">
+                    {notes.map((n, j) => (
+                      <span
+                        key={j}
+                        title={
+                          [
+                            "1",
+                            "♭2",
+                            "2",
+                            "♭3",
+                            "3",
+                            "4",
+                            "#4",
+                            "5",
+                            "♭6",
+                            "6",
+                            "♭7",
+                            "7",
+                          ][(n - a.root + 12) % 12]
+                        }
+                      >
+                        {name(n)}
+                      </span>
+                    ))}
                   </div>
-                  <div>
-                    Fingers<b>~{e.fingers}</b>
+                  <div className="metrics">
+                    <div>
+                      Bass<b>{notes.length ? name(notes[0]) : "—"}</b>
+                    </div>
+                    <div>
+                      Span
+                      <b>
+                        {e.span} fret{e.span === 1 ? "" : "s"}
+                      </b>
+                    </div>
+                    <div>
+                      Fingers<b>~{e.fingers}</b>
+                    </div>
+                  </div>
+                  <div className="hint">
+                    {e.warnings.length
+                      ? "⚠ " + e.warnings.join(" · ")
+                      : "Common tones · " +
+                        (common.map(name).join(", ") || "—")}
                   </div>
                 </div>
-                <div className="hint">
-                  {e.warnings.length
-                    ? "⚠ " + e.warnings.join(" · ")
-                    : "Common tones · " + (common.map(name).join(", ") || "—")}
-                </div>
-              </div>
-            </section>
-          </div>
-          {(view === "Split" || view === "Piano roll") && (
-            <>
-              <Roll
-                closed={rollClosed}
-                toggle={() => foldRoll(!rollClosed)}
-                p={p}
-                current={c}
-                choose={choose}
-                tick={tick}
-                run={run}
-              />
-              <footer hidden={rollClosed}>
+              </section>
+            ),
+            "Editing tips": panel("Editing tips") && (
+              <footer>
                 Double-click to add a note · Drag to move · Drag right edge to
                 resize · Shift to select multiple · Delete to remove
               </footer>
-            </>
-          )}
-        </div>
+            ),
+          }}
+        />
       </main>
+      {chat && (
+        <Messages
+          original={p}
+          audition={audition}
+          comparison={comparison}
+          close={() => {
+            if (comparison) halt();
+            setChat(false);
+          }}
+          eventId={c.id}
+          context={[
+            p.title,
+            parts(p)[selected].name,
+            view,
+            "Bar " +
+              (1 +
+                Math.floor(
+                  (c.start + (cursor.id === c.id ? cursor.t : position)) /
+                    bar(p),
+                )),
+            c.id + " +" + (cursor.id === c.id ? cursor.t : position) + " ticks",
+            panel("Scale guide") ? pc(root) + " " + scale : "",
+          ]
+            .filter(Boolean)
+            .join(" · ")}
+          ready={ready && !issue && !remote && status === "Live files"}
+        />
+      )}
       {modal && (
         <Modal title={modal} close={() => show("")}>
+          {modal === "New project" && (
+            <>
+              <p>
+                This replaces the live score. Download a copy of {p.title} to
+                keep it. You can also undo this change.
+              </p>
+              <button
+                className="raised"
+                onClick={() =>
+                  download(p.title + ".json", JSON.stringify(p, null, 2))
+                }
+              >
+                <Download />
+                Save current JSON
+              </button>
+              {[emptyProject, seed].map((make, j) => (
+                <button
+                  key={j}
+                  className={j ? "" : "primary"}
+                  onClick={() => {
+                    const next = make();
+                    edit((q) => {
+                      for (const key of Object.keys(q))
+                        Reflect.deleteProperty(q, key);
+                      Object.assign(q, next);
+                    });
+                    locate(next.events[0].id, 0);
+                    setModes([]);
+                    setPositions({});
+                    show("");
+                  }}
+                >
+                  {j ? "Afterglow demo" : "Blank piano roll"}
+                </button>
+              ))}
+            </>
+          )}
           {modal === "Fingerings" && (
             <>
               <p>
@@ -1069,7 +1565,7 @@ function App() {
                         : j === 1
                           ? JSON.stringify(p, null, 2)
                           : j === 2
-                            ? summary(p).split("\n").slice(-6).join("\n")
+                            ? selectedTab(p)
                             : summary(p),
                     );
                     show("");
@@ -1084,9 +1580,9 @@ function App() {
           {modal === "Import" && (
             <>
               <p>
-                Choose JSON or MIDI up to 2 MB. MIDI merges tracks by bar and
-                uses the initial tempo and meter. Controllers, instrument data
-                and later tempo changes are ignored.
+                Choose JSON or MIDI up to 2 MB. MIDI preserves up to 15 note
+                tracks by bar and uses the initial tempo and meter. Controllers,
+                instrument data and later tempo changes are ignored.
               </p>
               <label>
                 <input
@@ -1134,7 +1630,8 @@ function App() {
                           Reflect.deleteProperty(q, key);
                         Object.assign(q, check(structuredClone(incoming)));
                       });
-                      choose(incoming.events[0].id);
+                      setModes([]);
+                      setPositions({});
                       preview(undefined);
                       show("");
                     }}

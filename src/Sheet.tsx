@@ -12,7 +12,7 @@ import { bar, name, type Note } from "./music";
 import { notation } from "./notation";
 import { staffEdit, transposeSteps, type Target } from "./staff";
 import { staffLayout } from "./staffLayout";
-import { edit } from "./store";
+import { editTrack } from "./store";
 import { previewPitch } from "./audio";
 import type { ReaderProps } from "./Views";
 
@@ -32,7 +32,7 @@ export default function Sheet({
   );
   const { abc, ranges, count, pages } = useMemo(
     () => notation(p, page, size),
-    [p, page],
+    [p.events, p.ppq, p.timeSignature, page],
   );
   const ref = useRef<HTMLDivElement>(null),
     score = useRef<TuneObject>(undefined);
@@ -70,7 +70,7 @@ export default function Sheet({
       score.current = undefined;
       fail(true);
     }
-  }, [abc, ranges, p]);
+  }, [abc, ranges]);
   const at = tick === null ? null : ranges.findLast((r) => r.tick <= tick);
   useEffect(() => {
     const hits = at ? [at] : ranges.filter((r) => r.id === current.id);
@@ -95,7 +95,7 @@ export default function Sheet({
           ? { id: owner.id, index: owner.notes.indexOf(old) }
           : undefined;
       let result!: ReturnType<typeof staffEdit>;
-      const next = edit((q) => {
+      const next = editTrack(p.selectedTrack ?? 0, (q) => {
         result = staffEdit(q, source, target);
       });
       const address = result;

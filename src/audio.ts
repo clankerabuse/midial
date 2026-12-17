@@ -1,4 +1,11 @@
-import { ringing, onset, sounds, type Chord, type Project } from "./music";
+import {
+  performance,
+  ringing,
+  onset,
+  sounds,
+  type Chord,
+  type Project,
+} from "./music";
 
 type Preset = {
   attack: number;
@@ -200,6 +207,7 @@ export function start(
   chords: Chord[],
   tick: number,
   metro: boolean,
+  mix = false,
 ) {
   stop();
   stopPreview();
@@ -208,9 +216,13 @@ export function start(
     sec = 60 / p.tempo / p.ppq;
   let index = 0,
     next = Math.ceil(tick / p.ppq) * p.ppq;
-  const notes = chords
-    .flatMap((c) => sounds(p, c))
-    .sort((a, b) => a.start - b.start);
+  const notes = (
+    mix
+      ? performance(p)
+      : chords.flatMap((c) =>
+          sounds(p, c).map((n) => ({ ...n, sound: undefined })),
+        )
+  ).sort((a, b) => a.start - b.start);
   return (end: number) => {
     const now = tick + (ctx.currentTime - origin) / sec,
       until = Math.min(end, now + 0.18 / sec);
@@ -220,7 +232,7 @@ export function start(
       if (at < n.start + n.length)
         voice(
           bus,
-          sound,
+          n.sound && instruments.includes(n.sound) ? n.sound : sound,
           n.pitch,
           n.velocity,
           origin + (at - tick) * sec,

@@ -19,7 +19,8 @@ export type Chord = {
   strum?: number;
 };
 export type Project = {
-  schemaVersion: 1;
+  schemaVersion: 1 | 2;
+  selectedTrack?: number;
   title: string;
   tempo: number;
   tuning: number[];
@@ -28,9 +29,57 @@ export type Project = {
   frets: number;
   maxSpan: number;
   stretch: boolean;
-  tracks: ["Guitar"];
+  tracks: ["Guitar"] | Track[];
   events: Chord[];
 };
+export type Track = {
+  name: string;
+  sound?: string;
+  muted?: boolean;
+  solo?: boolean;
+  events?: Chord[];
+};
+export function parts(p: Project): Track[] {
+  return p.schemaVersion === 1 ? [{ name: "Guitar" }] : (p.tracks as Track[]);
+}
+export function enableTracks(p: Project, sound?: string) {
+  if (p.schemaVersion === 1) {
+    p.tracks = [{ name: "Guitar", sound }];
+    p.schemaVersion = 2;
+    p.selectedTrack = 0;
+  }
+  return parts(p);
+}
+export function switchTrack(p: Project, index: number) {
+  const tracks = parts(p),
+    old = p.selectedTrack ?? 0;
+  if (old === index) return;
+  const next = tracks[index];
+  if (!next?.events) throw Error("Missing track");
+  tracks[old].events = p.events;
+  p.events = next.events;
+  delete next.events;
+  p.selectedTrack = index;
+}
+export function lanes(p: Project) {
+  const tracks = parts(p),
+    solo = tracks.some((t) => t.solo);
+  return tracks.map((track, index) => ({
+    track,
+    index,
+    audible: !track.muted && (!solo || !!track.solo),
+    score: track.events ? { ...p, events: track.events } : p,
+  }));
+}
+export function performance(p: Project) {
+  return lanes(p).flatMap(({ score, track, audible }) =>
+    audible
+      ? active(score).flatMap((c) =>
+          sounds(score, c).map((n) => ({ ...n, sound: track.sound })),
+        )
+      : [],
+  );
+}
 export const drop = [38, 45, 50, 55, 59, 64];
 export const names = "C C# D D# E F F# G G# A A# B".split(" ");
 export const pc = (p: number) => names[p % 12];
@@ -89,6 +138,14 @@ export function seed(): Project {
     events,
   });
 }
+export function emptyProject(): Project {
+  const project = seed();
+  return {
+    ...project,
+    title: "Untitled",
+    events: [blank("c1", bar(project) * 4)],
+  };
+}
 export function duration(p: Project, i: number) {
   const next = p.events[i + 1];
   return (
@@ -111,12 +168,17 @@ export function check(p: Project) {
   const int = (v: unknown, min: number, max: number) =>
     Number.isInteger(v) && Number(v) >= min && Number(v) <= max;
   if (
-    p.schemaVersion !== 1 ||
+    ![1, 2].includes(p.schemaVersion) ||
     typeof p.title !== "string" ||
     p.title.length > 120 ||
     !int(p.tempo, 20, 400) ||
     !int(p.ppq, 1, 32767) ||
-    JSON.stringify(p.tracks) !== '["Guitar"]' ||
+    (p.schemaVersion === 1
+      ? JSON.stringify(p.tracks) !== '["Guitar"]' ||
+        p.selectedTrack !== undefined
+      : !Array.isArray(p.tracks) ||
+        !int(p.tracks.length, 1, 15) ||
+        !int(p.selectedTrack, 0, p.tracks.length - 1)) ||
     !Array.isArray(p.timeSignature) ||
     p.timeSignature.length !== 2 ||
     !int(p.timeSignature[0], 1, 32) ||
@@ -132,8 +194,34 @@ export function check(p: Project) {
     !int(p.events.length, 1, 2048)
   )
     throw Error(
-      "Invalid project header, tuning or event count (schemaVersion 1 required)",
+      "Invalid project header, tuning or event count (schemaVersion 1 or 2 required)",
     );
+  if (p.schemaVersion === 2)
+    parts(p).forEach((track, i) => {
+      if (
+        !track ||
+        typeof track.name !== "string" ||
+        !track.name.trim() ||
+        track.name.length > 80 ||
+        (track.sound !== undefined &&
+          (typeof track.sound !== "string" || track.sound.length > 80)) ||
+        [track.solo, track.muted].some(
+          (x) => x !== undefined && typeof x !== "boolean",
+        ) ||
+        (i === p.selectedTrack
+          ? track.events !== undefined
+          : !Array.isArray(track.events))
+      )
+        throw Error("Invalid track " + (i + 1));
+      if (track.events)
+        check({
+          ...p,
+          schemaVersion: 1,
+          tracks: ["Guitar"],
+          selectedTrack: undefined,
+          events: track.events,
+        });
+    });
   const ids = new Set();
   p.events.forEach((c, i) => {
     if (
@@ -391,7 +479,26 @@ export function sounds(p: Project, c: Chord) {
     };
   });
 }
-export function summary(p: Project) {
+export function summary(p: Project): string {
+  if (p.schemaVersion === 2)
+    return lanes(p)
+      .map(
+        ({ score, index, track }) =>
+          "Track " +
+          (index + 1) +
+          " · " +
+          track.name +
+          (index === p.selectedTrack ? " (selected)" : "") +
+          "\n" +
+          summary({
+            ...score,
+            schemaVersion: 1,
+            tracks: ["Guitar"],
+            selectedTrack: undefined,
+          }),
+      )
+      .join("\n\n");
+
   const a = active(p);
   const columns = a.map((c) => {
     const times = attacks(c);

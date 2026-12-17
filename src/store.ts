@@ -1,8 +1,14 @@
 import { useSyncExternalStore } from "react";
-import { read, check, seed, type Project } from "./music.ts";
+import {
+  switchTrack,
+  read,
+  check,
+  emptyProject,
+  type Project,
+} from "./music.ts";
 const hot = import.meta.hot;
 const cache = hot ? "midial-live-draft" : "midial-local";
-let p = seed(),
+let p = emptyProject(),
   base = "",
   pending = "",
   dirty = false,
@@ -26,6 +32,7 @@ const listeners = new Set<() => void>();
 function snapshot() {
   return {
     p,
+    revision: base,
     issue,
     remote,
     ready,
@@ -95,14 +102,42 @@ function changed(next: Project) {
   remember();
   flush();
 }
-export function edit(fn: (q: Project) => void) {
+export function edit(fn: (q: Project) => void, recordHistory = true) {
   const q = structuredClone(p);
   fn(q);
   check(q);
   if (JSON.stringify(q) === JSON.stringify(p)) return p;
-  push();
+  if (recordHistory) push();
   changed(q);
   return q;
+}
+export function selectTrack(index: number) {
+  if (index === (p.selectedTrack ?? 0)) return p;
+  const next = trackProject(p, index);
+  changed(next);
+  return next;
+}
+export function trackProject(project: Project, index: number) {
+  if ((project.selectedTrack ?? 0) === index) return project;
+  const next = { ...project, tracks: structuredCloneMetadata(project) };
+  switchTrack(next, index);
+  return next;
+}
+function structuredCloneMetadata(project: Project): Project["tracks"] {
+  return project.tracks.map((t) =>
+    typeof t === "string" ? t : { ...t },
+  ) as Project["tracks"];
+}
+export function editTrack(index: number, fn: (q: Project) => void) {
+  return trackProject(
+    edit((q) => {
+      const old = q.selectedTrack ?? 0;
+      switchTrack(q, index);
+      fn(q);
+      switchTrack(q, old);
+    }),
+    index,
+  );
 }
 export function historyStep(redo = false) {
   const next = (redo ? future : past).pop();

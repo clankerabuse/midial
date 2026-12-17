@@ -7,6 +7,8 @@ live/project.mid
 live/summary.txt
 live/session.json
 live/edit.json
+live/requests.json
+live/replies.json
 .smoke-live/
 
 live/project.json
