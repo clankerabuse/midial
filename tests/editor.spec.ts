@@ -640,3 +640,97 @@ test("manual ChatGPT handoff previews without network", async ({
   await page.getByRole("button", { name: "Apply changes" }).click();
   await expect.poll(() => disk().tempo).toBe(108);
 });
+test("drag a selection across views as one shape", async ({ page }) => {
+  const view = (name: string) =>
+    page.getByRole("tab", { name, exact: true }).click();
+  const drag = async (x: number, y: number, a: number, b: number) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(a, b, { steps: 6 });
+    await page.mouse.up();
+  };
+  const high = (await page
+    .getByLabel("c1 C#4", { exact: true })
+    .boundingBox())!;
+  const mid = (await page.getByLabel("c1 D3", { exact: true }).boundingBox())!;
+  await drag(high.x + 15, high.y - 6, mid.x + 70, mid.y + 15);
+  await expect(page.locator(".note.chosen")).toHaveCount(2);
+  await drag(high.x + 30, high.y + 6, high.x + 30, high.y - 8);
+  const pitches = () => disk().events[0].notes.map((n) => n.pitch);
+  await expect.poll(pitches).toEqual([43, 51, 62]);
+  await view("Tablature");
+  await expect(page.locator(".steps .picked")).toHaveCount(2);
+  await view("Sheet music");
+  await expect(page.locator(".abcjs-notehead.picked")).toHaveCount(2);
+  await view("Fretboard");
+  await expect(page.locator(".neck .picked")).toHaveCount(2);
+  const a = (await page.locator(".neck .picked").first().boundingBox())!;
+  await drag(a.x + a.width / 2, a.y + 8, a.x + a.width * 1.5, a.y + 8);
+  await expect.poll(pitches).toEqual([43, 52, 63]);
+  await page.getByLabel("Undo").click();
+  await expect.poll(pitches).toEqual([43, 51, 62]);
+});
+test("box select and drag in tab, fretboard and sheet music", async ({
+  page,
+}) => {
+  const view = (name: string) =>
+    page.getByRole("tab", { name, exact: true }).click();
+  const drag = async (x: number, y: number, a: number, b: number) => {
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    await page.mouse.move(a, b, { steps: 5 });
+    await page.mouse.up();
+  };
+  await view("Tablature");
+  const tab = async (s: string, t = 0) =>
+    (await page
+      .getByLabel("Slot 1 " + (t ? "tick " + t + " " : "") + s + " fret", {
+        exact: true,
+      })
+      .boundingBox())!;
+  const a = await tab("G3"),
+    b = await tab("A2"),
+    empty = await tab("B3", 240);
+  await drag(empty.x + 10, empty.y + 8, b.x + 12, b.y + 8);
+  await expect(page.locator(".steps .picked")).toHaveCount(2);
+  await drag(a.x + 10, a.y + 8, empty.x + 10, a.y + 8);
+  await expect(
+    page.getByText(/overlapping notes on the same string/),
+  ).toBeVisible();
+  const dest = await tab("B3");
+  await drag(a.x + 10, a.y + 8, dest.x + 10, dest.y + 8);
+  await expect
+    .poll(() => disk().events[0].notes.map((n) => n.pitch))
+    .toEqual([43, 55, 65]);
+  await page.getByLabel("Undo").click();
+  await view("Fretboard");
+  const cell = async (s: number, f: number) =>
+    (await page
+      .locator('.neck [data-string="' + s + '"][data-fret="' + f + '"]')
+      .boundingBox())!;
+  const from = await cell(4, 7),
+    to = await cell(1, 5);
+  await drag(from.x + 8, from.y + 8, to.x + 8, to.y + 8);
+  await expect(page.locator(".neck .picked")).toHaveCount(2);
+  await view("Sheet music");
+  const heads = page.locator(".abcjs-note").first().locator(".abcjs-notehead");
+  await expect(heads).toHaveCount(3);
+  const boxes = await heads.evaluateAll((els) =>
+    els
+      .map((el) => el.getBoundingClientRect().toJSON())
+      .sort((a, b) => a.y - b.y),
+  );
+  const [h, m] = boxes;
+  await drag(h.x - 5, h.y - 6, m.x + m.width + 5, m.y + m.height / 2);
+  await expect(page.locator(".abcjs-notehead.picked")).toHaveCount(2);
+  await drag(
+    h.x + h.width / 2,
+    h.y + h.height / 2,
+    h.x + h.width / 2,
+    h.y - 10,
+  );
+  await expect.poll(() => disk().events[0].notes[2].pitch).toBeGreaterThan(61);
+  const pitches = disk().events[0].notes.map((n) => n.pitch);
+  expect(pitches[2] - pitches[1]).toBe(11);
+  expect(pitches[0]).toBe(43);
+});

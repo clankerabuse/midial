@@ -18,6 +18,7 @@ import type { ReaderProps } from "./Views";
 
 const size = 8;
 export default function Sheet({
+  selection,
   p,
   current,
   choose,
@@ -38,9 +39,8 @@ export default function Sheet({
     score = useRef<TuneObject>(undefined);
   const layout = useRef<ReturnType<typeof staffLayout>>(undefined);
   const [failed, fail] = useState(false);
-  const [selected, select] = useState<Note>();
-  const note =
-    selected && current.notes.includes(selected) ? selected : undefined;
+  const note = selection.notes[0];
+  const select = (n?: Note) => selection.set(n ? [n] : []);
   const [length, setLength] = useState(0);
   const [hint, setHint] = useState<{ x: number; y: number; target: Target }>();
   const drag = useRef<{
@@ -79,13 +79,16 @@ export default function Sheet({
       hits.at(-1)?.end ?? -1,
     );
     for (const [el, notes] of layout.current?.heads ?? []) {
-      el.classList.toggle("picked", !!note && notes.includes(note));
+      el.classList.toggle(
+        "picked",
+        notes.some((n) => selection.notes.includes(n)),
+      );
       el.classList.toggle(
         "unassigned",
         notes.some((n) => n.string === undefined),
       );
     }
-  }, [at, ranges, current.id, note]);
+  }, [at, ranges, current.id, selection.notes]);
   function commit(old?: Note, target?: Target) {
     run(() => {
       const owner = old && p.events.find((c) => c.notes.includes(old));
@@ -108,34 +111,30 @@ export default function Sheet({
     });
   }
   function remove() {
-    if (note) commit(note);
+    if (note) selection.remove();
   }
   function shift(delta: number) {
-    if (note)
-      commit(note, {
-        pitch: Math.max(0, Math.min(127, note.pitch + delta)),
-        tick: current.start + (note.offset ?? 0),
-      });
+    selection.move(0, delta);
   }
   function down(e: PointerEvent<HTMLDivElement>) {
     if (!layout.current || e.button !== 0) return;
     const { heads, point, groups } = layout.current;
     const pos = point(e.clientX, e.clientY);
-    if (!pos) return;
     ref.current?.focus({ preventScroll: true });
     const el = e.target as Element;
     const group = el.closest(".abcjs-note,.abcjs-rest");
     const candidates = heads.get(el);
     if (!candidates) {
-      select(undefined);
+      selection.marquee(e, heads);
       const id = group && ranges[groups.indexOf(group)]?.id;
       if (id) choose(id);
       return;
     }
+    if (!pos) return;
     const n = candidates[(candidates.indexOf(note!) + 1) % candidates.length];
     const owner = p.events.find((c) => c.notes.includes(n))!;
     choose(owner.id);
-    select(n);
+    selection.pick(n, e.shiftKey);
     previewPitch(n.pitch);
     drag.current = {
       note: n,
@@ -204,8 +203,14 @@ export default function Sheet({
       target &&
       (target.pitch !== d.note.pitch ||
         target.tick !== (owner?.start ?? 0) + (d.note.offset ?? 0))
-    )
-      commit(d.note, target);
+    ) {
+      if (selection.notes.length > 1)
+        selection.move(
+          target.tick - owner!.start - (d.note.offset ?? 0),
+          target.pitch - d.note.pitch,
+        );
+      else commit(d.note, target);
+    }
   }
   return (
     <section className="panel sheet">

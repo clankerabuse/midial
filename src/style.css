@@ -2171,3 +2171,8 @@ main .editor #workspace.single .scroll {
     margin-right: 3px;
   }
 }
+.marquee {position:fixed; pointer-events:none; z-index:10000; border:1px solid #aa87ff; background:#9966ff38}
+.neck .picked,.steps input.picked,.drop-note {outline:2px solid #bd96ff!important; outline-offset:-2px;background:#9061df55!important}
+.drop-note {outline-color:white!important}
+.grid,.systems,.neck,.paper {user-select:none}
+[data-string],.grid {touch-action:none}

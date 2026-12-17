@@ -1,3 +1,4 @@
+import { useSelection } from "./selection";
 import { Board } from "./Board";
 import { Tracks } from "./Tracks";
 import {
@@ -319,6 +320,7 @@ function TrackEditor({
   const [page, setPage] = useState(0),
     [neckClosed, foldNeck] = useState(false),
     [rollClosed, foldRoll] = useState(false);
+  const selection = useSelection(p, run, locate);
   const showNeck = view === "Fretboard",
     cards = active(p),
     c = cards.find((v) => v.id === cursor?.id) ?? cards[0],
@@ -383,6 +385,7 @@ function TrackEditor({
       >
         {view === "Tablature" ? (
           <Tablature
+            selection={selection}
             p={p}
             current={c}
             choose={choose}
@@ -393,7 +396,14 @@ function TrackEditor({
           />
         ) : view === "Sheet music" ? (
           <Suspense fallback={<p>Loading sheet music…</p>}>
-            <Sheet run={run} p={p} current={c} choose={choose} tick={tick} />
+            <Sheet
+              selection={selection}
+              run={run}
+              p={p}
+              current={c}
+              choose={choose}
+              tick={tick}
+            />
           </Suspense>
         ) : !showNeck ? null : (
           <section className="panel guitar">
@@ -451,7 +461,11 @@ function TrackEditor({
                 show("Guitar settings"),
               )}
             </div>
-            <div className="neck" hidden={neckClosed}>
+            <div
+              className="neck"
+              onPointerDown={selection.guitar}
+              hidden={neckClosed}
+            >
               <div className="string numbers">
                 <span>Tab</span>
                 <span /> <span>0</span>
@@ -481,13 +495,33 @@ function TrackEditor({
                   <span>{pc(p.tuning[s])}</span>
                   {Array.from({ length: endFret - startFret + 1 }, (_, k) => {
                     const f = k ? startFret + k : 0,
-                      hit = f === shape[s];
+                      hit = f === shape[s],
+                      note = hit
+                        ? moment.notes.find((n) => n.string === s)
+                        : undefined;
                     return (
                       <button
                         key={f}
-                        className={(k ? "wire" : "open") + (hit ? " hit" : "")}
+                        data-string={s}
+                        data-time={0}
+                        data-fret={f}
+                        data-event={i}
+                        data-note={note ? c.notes.indexOf(note) : undefined}
+                        className={
+                          (k ? "wire" : "open") +
+                          (hit ? " hit" : "") +
+                          (note && selection.notes.includes(note)
+                            ? " picked"
+                            : "")
+                        }
                         title={name(p.tuning[s]) + " fret " + f}
-                        onClick={() => fret(s, hit ? null : f)}
+                        onClick={(e) => {
+                          if (
+                            !e.shiftKey &&
+                            !(hit && selection.notes.length > 1)
+                          )
+                            fret(s, hit ? null : f);
+                        }}
                       >
                         {hit ? (
                           <b>{pc(p.tuning[s] + f)}</b>
@@ -514,6 +548,7 @@ function TrackEditor({
       {view === "Piano roll" && (
         <>
           <Roll
+            selection={selection}
             focusTrack={focusTrack}
             zoom={zoom}
             setZoom={setZoom}

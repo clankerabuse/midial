@@ -206,6 +206,7 @@ export function Widgets({
   );
 }
 export type ReaderProps = {
+  selection: import("./selection").Selection;
   p: Project;
   current: Chord;
   choose: (id: string) => void;
@@ -219,6 +220,7 @@ type Entry = (
   step?: number,
 ) => void;
 export function Tablature({
+  selection,
   p,
   current,
   choose,
@@ -286,7 +288,7 @@ export function Tablature({
           <Copy />
         </button>
       </div>
-      <div className="systems" ref={box}>
+      <div className="systems" onPointerDown={selection.guitar} ref={box}>
         {cards.slice(start, start + 8).map((c) => {
           if (c.role === "main") slot++;
           const title = (c.role === "main" ? "Slot " : "Fill ") + slot;
@@ -311,6 +313,7 @@ export function Tablature({
                 <small>{+(len / p.ppq).toFixed(2)} ♩</small>
               </button>
               <Steps
+                selection={selection}
                 p={p}
                 c={c}
                 index={index}
@@ -341,6 +344,7 @@ export function Tablature({
   );
 }
 function Steps({
+  selection,
   p,
   c,
   index,
@@ -353,6 +357,7 @@ function Steps({
   locate,
 }: {
   p: Project;
+  selection: ReaderProps["selection"];
   c: Chord;
   index: number;
   len: number;
@@ -449,6 +454,14 @@ function Steps({
                   >
                     <input
                       key={value}
+                      data-string={s}
+                      data-time={c.start + t}
+                      data-fret={0}
+                      data-event={index}
+                      data-note={n ? c.notes.indexOf(n) : undefined}
+                      className={
+                        n && selection.notes.includes(n) ? "picked" : ""
+                      }
                       aria-label={
                         title +
                         (t ? " tick " + t : "") +

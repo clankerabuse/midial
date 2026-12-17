@@ -1,3 +1,4 @@
+import { bounds } from "./movement";
 import { useEffect, useRef, useState } from "react";
 import {
   ChevronDown,
@@ -33,6 +34,7 @@ import {
 const shifted = (pitch: number, dy: number) =>
   Math.max(0, Math.min(127, pitch - dy));
 export function Roll({
+  selection,
   zoom,
   setZoom,
   extent,
@@ -49,6 +51,7 @@ export function Roll({
   tick,
   run,
 }: {
+  selection: import("./selection").Selection;
   zoom: number;
   setZoom: (value: number) => void;
   extent: number;
@@ -67,8 +70,7 @@ export function Roll({
 }) {
   const edit = (fn: (q: Project) => void) =>
     editTrack(p.selectedTrack ?? 0, fn);
-  const [snap, setSnap] = useState(4),
-    [selected, setSelected] = useState<number[]>([]);
+  const [snap, setSnap] = useState(4);
   const box = useRef<HTMLDivElement>(null);
   const [full, setFull] = useState(chordPreview);
   const heard = useRef(0);
@@ -106,29 +108,14 @@ export function Roll({
   const ruler = useRef<HTMLDivElement>(null);
   const i = p.events.indexOf(current),
     d = duration(p, i);
-  const group = selected.filter((j) => current.notes[j]);
-  const first = current.notes[group[0]];
+  const { group, notes } = selection,
+    first = notes[0];
   const width = (100 * total) / (bar(p) * zoom);
   const percent = (t: number) => (100 * t) / total + "%";
   const delta = (dx: number) =>
     Math.round((dx * total) / ruler.current!.clientWidth / step) * step;
-  const lastTrack = useRef(p.selectedTrack);
-  const selectedId = useRef(current.id);
-  useEffect(() => {
-    if (
-      selectedId.current !== current.id ||
-      lastTrack.current !== p.selectedTrack
-    ) {
-      setSelected([]);
-      setDrag(undefined);
-      selectedId.current = current.id;
-    }
-  }, [current.id, p.selectedTrack]);
   useEffect(() => {
     const el = box.current!;
-    if (lastTrack.current !== p.selectedTrack) {
-      lastTrack.current = p.selectedTrack;
-    }
     const hi = Math.max(...current.notes.map((n) => n.pitch), 0);
     el.scrollTop =
       (127 -
@@ -143,32 +130,24 @@ export function Roll({
       el.scrollLeft = x;
   }, [current.id, current.start, zoom, closed, row, p.selectedTrack]);
   function update(fn: (c: Chord, j: number) => void) {
-    run(() => edit((q) => group.forEach((j) => fn(q.events[i], j))));
+    selection.change((q, g) =>
+      g.map(({ i, j }) => {
+        fn(q.events[i], j);
+        return q.events[i].notes[j];
+      }),
+    );
   }
-  function move(c: Chord, j: number, dy: number, dx: number, resize: boolean) {
-    const n = c.notes[j];
-    if (n.locked) throw Error("Unlock the note first");
-    const at = n.offset ?? 0;
-    if (resize)
-      n.length = Math.max(1, Math.min(d - at, (n.length ?? d - at) + dx));
-    else {
-      if (dx) {
-        const length = n.length ?? d - at;
-        n.offset = Math.max(0, Math.min(d - 1, at + dx));
-        n.length = Math.min(d - n.offset, length);
-      }
-    }
-    const start = n.offset ?? 0;
-    const occupied =
-      n.string !== undefined &&
-      c.notes.some(
-        (other) =>
-          other !== n &&
-          other.string === n.string &&
-          (other.offset ?? 0) < start + (n.length ?? Infinity) &&
-          start < (other.offset ?? 0) + (other.length ?? Infinity),
-      );
-    if (dy || occupied) assign(p, c, n, shifted(n.pitch, dy));
+  function resize(dx: number) {
+    update((c, j) => {
+      const n = c.notes[j];
+      if (n.locked) throw Error("Unlock the note first");
+      const max =
+        duration(
+          p,
+          p.events.findIndex((v) => v.id === c.id),
+        ) - (n.offset ?? 0);
+      n.length = Math.max(1, Math.min(max, (n.length ?? max) + dx));
+    });
   }
   return (
     <section className={"roll panel" + (dense ? " compact-roll" : "")}>
@@ -344,6 +323,18 @@ export function Roll({
           </div>
           <div
             className="grid"
+            onPointerDown={(e) => {
+              if (e.target === e.currentTarget) {
+                const ns = all.flatMap((c) => c.notes);
+                selection.marquee(
+                  e,
+                  Array.from(
+                    e.currentTarget.querySelectorAll(".note"),
+                    (el, i) => [el, [ns[i]]],
+                  ),
+                );
+              }
+            }}
             style={{
               backgroundSize:
                 percent(bar(p)) +
@@ -421,10 +412,10 @@ export function Roll({
                 const len =
                   n.length ??
                   duration(p, p.events.indexOf(c)) - (n.offset ?? 0);
-                const on = current === c && group.includes(j),
-                  moving = drag && drag.id === c.id && (on || j === drag.i);
+                const on = notes.includes(n),
+                  moving = drag && on;
                 const displayPitch =
-                  moving && !drag.resize ? shifted(n.pitch, drag.dy) : n.pitch;
+                  moving && !drag.resize ? n.pitch + drag.dy : n.pitch;
                 return (
                   <button
                     key={c.id + "-" + j}
@@ -462,17 +453,7 @@ export function Roll({
                       locate(c.id, n.offset ?? 0);
                       previewNotes(c, j);
                       e.currentTarget.setPointerCapture(e.pointerId);
-                      if (c !== current) {
-                        selectedId.current = c.id;
-                        choose(c.id);
-                      }
-                      setSelected(
-                        e.shiftKey && c === current
-                          ? [...new Set([...group, j])]
-                          : on
-                            ? group
-                            : [j],
-                      );
+                      selection.pick(n, e.shiftKey);
                       const bounds = e.currentTarget.getBoundingClientRect();
                       setDrag({
                         id: c.id,
@@ -493,24 +474,22 @@ export function Roll({
                         drag.i === j &&
                         e.currentTarget.hasPointerCapture(e.pointerId)
                       ) {
-                        const dy =
-                          drag.resize || group.some((k) => c.notes[k].locked)
-                            ? 0
-                            : Math.max(
-                                n.pitch - 127,
-                                Math.min(
-                                  n.pitch,
-                                  Math.round((e.clientY - drag.y) / row),
-                                ),
-                              );
+                        const { dx, dy } = drag.resize
+                          ? { dx: delta(e.clientX - drag.x), dy: 0 }
+                          : bounds(
+                              p,
+                              group,
+                              delta(e.clientX - drag.x),
+                              Math.round((drag.y - e.clientY) / row),
+                            );
                         if (dy !== heard.current) {
                           heard.current = dy;
                           previewNotes(
                             {
                               ...c,
                               notes: c.notes.map((note, k) =>
-                                group.includes(k)
-                                  ? { ...note, pitch: shifted(note.pitch, dy) }
+                                notes.includes(note)
+                                  ? { ...note, pitch: note.pitch + dy }
                                   : note,
                               ),
                             },
@@ -519,80 +498,54 @@ export function Roll({
                         }
                         setDrag({
                           ...drag,
-                          dx: delta(e.clientX - drag.x),
+                          dx,
                           dy,
                         });
                       }
                     }}
                     onPointerUp={() => {
                       if (drag && (drag.dx || drag.dy))
-                        update((c, k) =>
-                          move(c, k, drag.dy, drag.dx, drag.resize),
-                        );
+                        drag.resize
+                          ? resize(drag.dx)
+                          : selection.move(drag.dx, drag.dy);
                       setDrag(undefined);
                     }}
                     onPointerCancel={() => setDrag(undefined)}
                     onFocus={(e) => {
-                      if (c !== current) {
-                        selectedId.current = c.id;
-                        choose(c.id);
-                      }
                       if (
                         e.currentTarget.matches(":focus-visible") &&
                         !on &&
                         !drag
-                      )
-                        setSelected([j]);
+                      ) {
+                        choose(c.id);
+                        selection.set([n]);
+                      }
                     }}
                     onKeyDown={(e) => {
                       if (e.key === "Enter") previewNotes(c, j);
                       if (e.key === "Delete" || e.key === "Backspace") {
                         e.preventDefault();
-                        run(() =>
-                          edit((q) => {
-                            if (group.some((k) => current.notes[k].locked))
-                              throw Error("Unlock the note first");
-                            q.events[i].notes = current.notes
-                              .filter((_, k) => !group.includes(k))
-                              .map((n) => ({ ...n }));
-                            setSelected([]);
-                          }),
-                        );
+                        selection.remove();
                       }
                       if (e.key.startsWith("Arrow")) {
                         e.preventDefault();
-                        if (
-                          !e.shiftKey &&
-                          (e.key === "ArrowUp" || e.key === "ArrowDown")
-                        ) {
-                          const dy = e.key === "ArrowUp" ? -1 : 1;
-                          run(() => {
-                            const next = edit((q) =>
-                              group.forEach((k) =>
-                                move(q.events[i], k, dy, 0, false),
-                              ),
-                            ).events[i];
-                            previewNotes(next, j);
-                          });
-                          return;
-                        }
-                        update((c, k) =>
-                          move(
-                            c,
-                            k,
-                            e.key === "ArrowUp"
-                              ? -1
-                              : e.key === "ArrowDown"
-                                ? 1
-                                : 0,
+                        const dx =
                             e.key === "ArrowRight"
                               ? step
                               : e.key === "ArrowLeft"
                                 ? -step
                                 : 0,
-                            e.shiftKey,
-                          ),
-                        );
+                          dy =
+                            e.key === "ArrowUp"
+                              ? 1
+                              : e.key === "ArrowDown"
+                                ? -1
+                                : 0;
+                        if (e.shiftKey && dx) resize(dx);
+                        else {
+                          selection.move(dx, dy);
+                          if (dy) previewPitch(shifted(n.pitch, -dy));
+                        }
                       }
                     }}
                   >
