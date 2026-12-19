@@ -7,33 +7,79 @@ import {
   type PointerEvent,
 } from "react";
 import { renderAbc, type TuneObject } from "abcjs";
-import { Music, ChevronLeft, ChevronRight, Trash2 } from "lucide-react";
+import { createPortal } from "react-dom";
+import { Trash2 } from "lucide-react";
 import { bar, name, type Note } from "./music";
 import { notation } from "./notation";
 import { staffEdit, transposeSteps, type Target } from "./staff";
 import { staffLayout } from "./staffLayout";
-import { editTrack } from "./store";
+import { editClip } from "./store";
 import { previewPitch } from "./audio";
 import type { ReaderProps } from "./Views";
 
-const size = 8;
-export default function Sheet({
+// Mount only the systems that intersect the common song viewport.
+const size = 4;
+export default function Sheet(
+  props: ReaderProps & {
+    run: (fn: () => void) => void;
+    windowTicks?: [number, number];
+    toolbar: HTMLDivElement | null;
+  },
+) {
+  const { current, windowTicks, p } = props;
+  const width = size * bar(p);
+  const [length, setLength] = useState(0);
+  const [start, end] = windowTicks ?? [0, current.duration];
+  const first = Math.max(0, Math.floor(start / width)),
+    last = Math.min(
+      Math.ceil(current.duration / width),
+      Math.ceil(end / width),
+    );
+  return (
+    <div className="sheet-systems">
+      {Array.from({ length: Math.max(0, last - first) }, (_, i) => {
+        const page = first + i;
+        return (
+          <System
+            key={page}
+            {...props}
+            page={page}
+            length={length}
+            setLength={setLength}
+            toolbar={i === 0 ? props.toolbar : null}
+            tick={
+              props.tick !== null && Math.floor(props.tick / width) === page
+                ? props.tick
+                : null
+            }
+          />
+        );
+      })}
+    </div>
+  );
+}
+function System({
   selection,
   p,
   current,
   choose,
   tick,
   run,
-}: ReaderProps & { run: (fn: () => void) => void }) {
-  const activePage = Math.floor((tick ?? current.start) / bar(p) / size);
-  const [page, setPage] = useState(activePage);
-  useEffect(
-    () => setPage(activePage),
-    [activePage, current.id, p, tick !== null],
-  );
-  const { abc, ranges, count, pages } = useMemo(
+  page,
+  length,
+  setLength,
+  toolbar,
+}: ReaderProps & {
+  run: (fn: () => void) => void;
+  page: number;
+  length: number;
+  setLength: (n: number) => void;
+  toolbar: HTMLDivElement | null;
+}) {
+  const system = size * bar(p);
+  const { abc, ranges, count } = useMemo(
     () => notation(p, page, size),
-    [p.events, p.ppq, p.timeSignature, page],
+    [p, page],
   );
   const ref = useRef<HTMLDivElement>(null),
     score = useRef<TuneObject>(undefined);
@@ -41,7 +87,7 @@ export default function Sheet({
   const [failed, fail] = useState(false);
   const note = selection.notes[0];
   const select = (n?: Note) => selection.set(n ? [n] : []);
-  const [length, setLength] = useState(0);
+
   const [hint, setHint] = useState<{ x: number; y: number; target: Target }>();
   const drag = useRef<{
     note: Note;
@@ -57,9 +103,9 @@ export default function Sheet({
     try {
       score.current = renderAbc(ref.current!, abc, {
         responsive: "resize",
-        staffwidth: 850,
-        foregroundColor: "#252233",
-        selectionColor: "#8250c8",
+        staffwidth: 215 * count,
+        foregroundColor: "#d5d9e3",
+        selectionColor: "#6bf8bc",
         add_classes: true,
         format: { stretchlast: 1 },
       })[0];
@@ -73,7 +119,7 @@ export default function Sheet({
   }, [abc, ranges]);
   const at = tick === null ? null : ranges.findLast((r) => r.tick <= tick);
   useEffect(() => {
-    const hits = at ? [at] : ranges.filter((r) => r.id === current.id);
+    const hits = at ? [at] : [];
     score.current?.engraver?.rangeHighlight(
       hits[0]?.start ?? -1,
       hits.at(-1)?.end ?? -1,
@@ -98,7 +144,7 @@ export default function Sheet({
           ? { id: owner.id, index: owner.notes.indexOf(old) }
           : undefined;
       let result!: ReturnType<typeof staffEdit>;
-      const next = editTrack(p.selectedTrack ?? 0, (q) => {
+      const next = editClip(p, (q) => {
         result = staffEdit(q, source, target);
       });
       const address = result;
@@ -213,82 +259,68 @@ export default function Sheet({
     }
   }
   return (
-    <section className="panel sheet">
-      <div className="heading">
-        <h2>
-          <Music />
-          Sheet music
-        </h2>
-        <select
-          aria-label="New note duration"
-          value={length}
-          onChange={(e) => setLength(+e.target.value)}
-        >
-          <option value={0}>To slot end</option>
-          {[1, 2, 4, 8, 16].map((n) => (
-            <option key={n} value={n}>
-              1/{n}
-            </option>
-          ))}
-        </select>
-        {note && (
+    <section
+      className="panel sheet"
+      style={{
+        left: ((page * system) / current.duration) * 100 + "%",
+        width:
+          (Math.min(system, current.duration - page * system) /
+            current.duration) *
+            100 +
+          "%",
+      }}
+    >
+      {toolbar &&
+        createPortal(
           <>
-            <strong>
-              {name(note.pitch)}
-              {note.locked
-                ? " · Locked"
-                : note.string === undefined
-                  ? " · Unassigned"
-                  : ""}
-            </strong>
-            <button
-              aria-label="Lower semitone"
-              disabled={note.locked}
-              onClick={() => shift(-1)}
+            <select
+              aria-label="New note duration"
+              value={length}
+              onChange={(e) => setLength(+e.target.value)}
             >
-              ♭
-            </button>
-            <button
-              aria-label="Raise semitone"
-              disabled={note.locked}
-              onClick={() => shift(1)}
-            >
-              ♯
-            </button>
-            <button
-              aria-label="Delete note"
-              disabled={note.locked}
-              onClick={remove}
-            >
-              <Trash2 />
-            </button>
-          </>
+              <option value={0}>To clip end</option>
+              {[1, 2, 4, 8, 16].map((n) => (
+                <option key={n} value={n}>
+                  1/{n}
+                </option>
+              ))}
+            </select>
+            {note && (
+              <>
+                <strong>
+                  {name(note.pitch)}
+                  {note.locked
+                    ? " · Locked"
+                    : note.string === undefined
+                      ? " · Unassigned"
+                      : ""}
+                </strong>
+                <button
+                  aria-label="Lower semitone"
+                  disabled={note.locked}
+                  onClick={() => shift(-1)}
+                >
+                  ♭
+                </button>
+                <button
+                  aria-label="Raise semitone"
+                  disabled={note.locked}
+                  onClick={() => shift(1)}
+                >
+                  ♯
+                </button>
+                <button
+                  aria-label="Delete note"
+                  disabled={note.locked}
+                  onClick={remove}
+                >
+                  <Trash2 />
+                </button>
+              </>
+            )}
+          </>,
+          toolbar,
         )}
-        <div className="spacer" />
-        <button
-          aria-label="Previous measures"
-          disabled={!page || tick !== null}
-          onClick={() => {
-            select(undefined);
-            setPage(page - 1);
-          }}
-        >
-          <ChevronLeft />
-        </button>
-        <span>
-          Bars {page * size + 1}–{page * size + count}
-        </span>
-        <button
-          aria-label="Next measures"
-          disabled={page + 1 >= pages || tick !== null}
-          onClick={() => {
-            select(undefined);
-            setPage(page + 1);
-          }}
-        >
-          <ChevronRight />
-        </button>
-      </div>
       <div className="paper">
         <div
           ref={ref}
@@ -333,10 +365,6 @@ export default function Sheet({
           {1 + +((hint.target.tick % bar(p)) / p.ppq).toFixed(2)}
         </span>
       )}
-      <div className="caption">
-        Double-click to add · Drag a notehead to move · ↑ ↓ semitone · Delete to
-        remove · Guitar, sounding one octave lower · 1/16 grid
-      </div>
     </section>
   );
 }

@@ -1,19 +1,20 @@
-import { parseReply, promptFor } from "./src/chat.ts";
-import type { Project } from "./src/music.ts";
+import { parseReply, promptFor, replySchema } from "./src/chat.ts";
+import type { Session as Project } from "./src/session.ts";
 type Message = { id: string; text: string; context: string; provider?: string };
-export async function askGPT(
+export function question(
   score: Project,
   list: Message[],
   answers: Record<string, string>,
-  signal: AbortSignal,
 ) {
   const current = list.at(-1)!;
   const recent = list
     .slice(0, -1)
-    .filter((m) => m.provider === "api")
+    .filter((m) => m.provider === current.provider)
     .slice(-8)
     .map((m) => ({ question: m.text, answer: answers[m.id]?.slice(0, 3000) }));
-  const input = promptFor(score, current.text, current.context, recent);
+  return promptFor(score, current.text, current.context, recent);
+}
+export async function askGPT(input: string, signal: AbortSignal) {
   const response = await fetch("https://api.openai.com/v1/responses", {
     method: "POST",
     headers: {
@@ -30,15 +31,7 @@ export async function askGPT(
           type: "json_schema",
           name: "midial",
           strict: true,
-          schema: {
-            type: "object",
-            properties: {
-              answer: { type: "string" },
-              proposal: { type: "string" },
-            },
-            required: ["answer", "proposal"],
-            additionalProperties: false,
-          },
+          schema: replySchema,
         },
       },
     }),

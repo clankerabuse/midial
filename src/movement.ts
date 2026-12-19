@@ -5,7 +5,7 @@ import {
   onset,
   type Project,
   type Note,
-} from "./music";
+} from "./music.ts";
 
 export function entries(p: Project, notes: Note[]) {
   if (!notes.length) return [];
@@ -81,7 +81,7 @@ export function translate(
       const s = n.string + strings,
         f = n.fret! + pitch;
       if (s < 0 || s > 5 || f < 0 || f > q.frets)
-        throw Error("Shape falls outside the fretboard");
+        throw Error("Shape exceeds the available strings or frets");
       n.string = s;
       n.fret = f;
       n.pitch = q.tuning[s] + f;

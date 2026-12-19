@@ -1,7 +1,7 @@
 import { useState, type PointerEvent as ReactPointer } from "react";
 import { type Note, type Project } from "./music";
 import { entries, translate } from "./movement";
-import { editTrack } from "./store";
+import { editClip } from "./store";
 
 function gesture(
   e: ReactPointer,
@@ -55,7 +55,7 @@ export function useSelection(
   ) {
     run(() => {
       let result: Note[] = [];
-      const next = editTrack(p.selectedTrack ?? 0, (q) => {
+      const next = editClip(p, (q) => {
         result = fn(q, entries(p, selected));
       });
       if (next.events !== p.events) {

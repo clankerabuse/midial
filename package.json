@@ -1,7 +1,7 @@
 {
   "name": "midial",
   "version": "1.0.0",
-  "description": "Local guitar MIDI editor with a live file workspace",
+  "description": "Local multichannel MIDI clip arranger with optional ChatGPT assistance",
   "scripts": {
     "test": "vitest run src",
     "dev": "node launch.mjs",

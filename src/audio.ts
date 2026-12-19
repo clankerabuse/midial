@@ -1,5 +1,6 @@
 import {
-  performance,
+  lanes,
+  outputLanes,
   ringing,
   onset,
   sounds,
@@ -92,6 +93,17 @@ const presets: Record<string, Preset> = {
       [6, 0.1],
     ],
   },
+  "Round bass": {
+    attack: 0.008,
+    decay: 0.7,
+    sustain: 0.52,
+    partials: [
+      [1, 1.3],
+      [2, 0.36],
+      [3, 0.12],
+    ],
+  },
+  "Studio kit": { attack: 0.003, decay: 0.1, sustain: 0.1, partials: [] },
   "Pure sine": { attack: 0.01, decay: 2, sustain: 0.5, partials: [[1, 0.92]] },
 };
 export const instruments = Object.keys(presets);
@@ -139,6 +151,44 @@ export function level(v: number) {
   volume = v;
   if (master) master.gain.setTargetAtTime(v, ctx.currentTime, 0.008);
 }
+let noise: AudioBuffer | undefined;
+function drum(out: GainNode, pitch: number, t: number, velocity: number) {
+  const kick = pitch === 35 || pitch === 36,
+    hat = pitch >= 42;
+  const amp = ctx.createGain();
+  amp.connect(out);
+  amp.gain.setValueAtTime((0.3 * velocity) / 127, t);
+  amp.gain.exponentialRampToValueAtTime(
+    0.0001,
+    t + (kick ? 0.42 : hat ? 0.095 : 0.23),
+  );
+  if (kick) {
+    const osc = ctx.createOscillator();
+    osc.frequency.setValueAtTime(165, t);
+    osc.frequency.exponentialRampToValueAtTime(48, t + 0.08);
+    osc.connect(amp);
+    osc.start(t);
+    osc.stop(t + 0.43);
+  } else {
+    if (!noise) {
+      noise = ctx.createBuffer(
+        1,
+        Math.ceil(ctx.sampleRate * 0.25),
+        ctx.sampleRate,
+      );
+      const samples = noise.getChannelData(0);
+      for (let i = 0; i < samples.length; i++)
+        samples[i] = 2 * Math.random() - 1;
+    }
+    const src = ctx.createBufferSource(),
+      filter = ctx.createBiquadFilter();
+    src.buffer = noise;
+    filter.type = hat ? "highpass" : "bandpass";
+    filter.frequency.value = hat ? 7300 : 1700;
+    src.connect(filter).connect(amp);
+    src.start(t);
+  }
+}
 function voice(
   out: GainNode,
   key: string,
@@ -147,6 +197,7 @@ function voice(
   t: number,
   length: number,
 ) {
+  if (key === "Studio kit") return drum(out, pitch, t, velocity);
   const preset = presets[key],
     d = Math.max(0.03, length);
   const frequency = 440 * 2 ** ((pitch - 69) / 12);
@@ -199,7 +250,36 @@ export function selectSound(key: string) {
   sound = key;
   remember("midial-sound", key);
 }
+let channels: { gain: GainNode; pan: StereoPannerNode; meter: AnalyserNode }[] =
+  [];
+export function monitorLevel(
+  index: number,
+  field: "pan" | "volume",
+  value: number,
+) {
+  const ch = channels[index];
+  if (!ch) return;
+  if (field === "pan")
+    ch.pan.pan.setTargetAtTime(value / 100, ctx.currentTime, 0.006);
+  else ch.gain.gain.setTargetAtTime(value / 100, ctx.currentTime, 0.006);
+}
+export function mixLevels(p: Project) {
+  lanes(p).forEach(({ track, index, audible }) => {
+    monitorLevel(index, "volume", audible ? (track.volume ?? 100) : 0);
+    monitorLevel(index, "pan", track.pan ?? 0);
+  });
+}
+const samples = new Float32Array(512);
+export function meter(index: number) {
+  const channel = channels[index];
+  if (!channel) return 0;
+  channel.meter.getFloatTimeDomainData(samples);
+  let peak = 0;
+  for (const x of samples) peak = Math.max(peak, Math.abs(x));
+  return Math.min(100, Math.max(0, 100 + 30 * Math.log10(peak)));
+}
 export function stop() {
+  channels = [];
   bus?.disconnect();
 }
 export function start(
@@ -216,11 +296,28 @@ export function start(
     sec = 60 / p.tempo / p.ppq;
   let index = 0,
     next = Math.ceil(tick / p.ppq) * p.ppq;
+  if (mix) {
+    channels = lanes(p).map(() => {
+      const gain = ctx.createGain(),
+        pan = ctx.createStereoPanner(),
+        meter = ctx.createAnalyser();
+      meter.fftSize = 512;
+      gain.connect(pan).connect(meter).connect(bus);
+      return { gain, pan, meter };
+    });
+    mixLevels(p);
+  }
   const notes = (
     mix
-      ? performance(p)
+      ? outputLanes(p).flatMap(({ track, index, notes }) =>
+          notes.map((n) => ({
+            ...n,
+            sound: track.sound,
+            out: channels[index].gain,
+          })),
+        )
       : chords.flatMap((c) =>
-          sounds(p, c).map((n) => ({ ...n, sound: undefined })),
+          sounds(p, c).map((n) => ({ ...n, sound: undefined, out: bus })),
         )
   ).sort((a, b) => a.start - b.start);
   return (end: number) => {
@@ -231,7 +328,7 @@ export function start(
         at = Math.max(tick, n.start);
       if (at < n.start + n.length)
         voice(
-          bus,
+          n.out,
           n.sound && instruments.includes(n.sound) ? n.sound : sound,
           n.pitch,
           n.velocity,

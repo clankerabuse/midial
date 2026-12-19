@@ -1,3 +1,4 @@
+import { newSession } from "./session";
 import { it, expect } from "vitest";
 import {
   emptyProject,
@@ -47,7 +48,7 @@ it("keeps tracks independent across selection, mute, solo, JSON and MIDI", () =>
   expect(() => check(p)).toThrow();
 });
 it("parses the example used for ChatGPT handoffs", () => {
-  const prompt = promptFor(emptyProject(), "change tempo", "bar 1");
+  const prompt = promptFor(newSession(), "change tempo", "bar 1");
   const reply = parseReply(
     prompt.split("Example ")[1].split("\n")[0].slice(0, -1),
   );

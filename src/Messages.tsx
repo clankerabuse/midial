@@ -1,10 +1,22 @@
 import { useState, useEffect, useRef } from "react";
-import { Send, X, MessageSquare } from "lucide-react";
+import {
+  Send,
+  X,
+  Sparkles,
+  LogIn,
+  ArrowUpRight,
+  Copy,
+  Square,
+} from "lucide-react";
 
-import { promptFor } from "./chat";
-import { useScore } from "./store";
-import type { Project } from "./music";
+import { patch } from "./sessionPatch";
+import { promptFor, parseReply } from "./chat";
+import { useScore, edit } from "./store";
+import { ModelPicker, useModelSettings } from "./ModelPicker";
+import { levelName, type PlanSettings } from "./modelSettings";
+import type { Session as Project } from "./session";
 type Request = {
+  settings?: PlanSettings;
   provider?: string;
   id: string;
   text: string;
@@ -28,14 +40,39 @@ export function Messages({
   context: string;
   ready: boolean;
 }) {
-  const { revision } = useScore();
+  const { revision: version } = useScore();
+  const live = !!import.meta.hot;
+  const revision = live ? version : JSON.stringify(original);
+  const [account, setAccount] = useState<{
+    connected: boolean;
+    waiting?: boolean;
+    plan?: string;
+    error?: string;
+    url?: string;
+  }>({ connected: false });
+  const [connecting, setConnecting] = useState(false);
+  const popup = useRef<Window | null>(null);
+  function accountAction(action: string) {
+    setConnecting(true);
+    if (action === "login") {
+      popup.current = window.open("about:blank", "_blank");
+      if (popup.current) popup.current.opener = null;
+    }
+    import.meta.hot?.send("plan:account", { action });
+  }
+
   const [useApi, setApi] = useState(false);
+  const [manual, setManual] = useState(false);
   const [prepared, prepare] = useState<{
     revision: string;
     eventId: string;
     context: string;
     text: string;
   }>();
+  const plan = account.connected && !manual && !useApi && !prepared;
+  const picker = useModelSettings(plan);
+  const loadingModels = plan && !picker.models;
+  const direct = (useApi || plan) && !prepared;
   const [reply, setReply] = useState("");
   const [list, setList] = useState<Request[]>([]);
   const [replies, setReplies] = useState<Record<string, string>>({});
@@ -49,19 +86,45 @@ export function Messages({
     busy: string;
     offer?: {
       id: string;
-      data: { events?: Record<string, unknown> };
+      data: {
+        clips?: Record<string, unknown>;
+        channels?: unknown;
+        addChannels?: unknown;
+        changes?: Record<string, unknown>;
+      };
+      base: string;
       score: Project;
     };
   }>({ busy: "" });
   const log = useRef<HTMLDivElement>(null);
   useEffect(() => {
-    const hot = import.meta.hot!;
+    const hot = import.meta.hot;
+    if (!hot) return;
+    function accountState(v: typeof account) {
+      setAccount(v);
+      setConnecting(false);
+      if (!v.waiting && popup.current?.location?.href === "about:blank")
+        popup.current.close();
+    }
+    function login({ url }: { url: string }) {
+      setAccount({ connected: false, url, waiting: true });
+      setConnecting(false);
+      if (popup.current && !popup.current.closed) {
+        popup.current.location.replace(url);
+        popup.current = null;
+      }
+    }
+    hot.on("plan:state", accountState);
+    hot.on("plan:login", login);
+    hot.send("plan:account", { action: "status" });
     hot.on("messages:list", setList);
     hot.on("messages:state", state);
     hot.on("messages:replies", setReplies);
     hot.on("messages:error", fail);
     hot.send("messages:read", {});
     return () => {
+      hot.off("plan:state", accountState);
+      hot.off("plan:login", login);
       hot.off("messages:list", setList);
       hot.off("messages:state", state);
       hot.off("messages:replies", setReplies);
@@ -97,12 +160,16 @@ export function Messages({
       aria-label="Music chat"
       onKeyDown={(e) => {
         e.stopPropagation();
-        if (e.key === "Escape") close();
+        if (
+          e.key === "Escape" &&
+          !e.currentTarget.querySelector(":popover-open")
+        )
+          close();
       }}
     >
       <div className="heading">
         <h2>
-          <MessageSquare />
+          <Sparkles />
           {useApi ? "GPT · API" : "ChatGPT"}
         </h2>
         <button aria-label="Close chat" onClick={close}>
@@ -111,10 +178,32 @@ export function Messages({
       </div>
       <div className="conversation" role="log" ref={log}>
         {!list.length && (
-          <p>
-            Ask about a melody, explore harmony or request an edit. You can
-            review changes before applying them.
-          </p>
+          <div className="starters">
+            <Sparkles />
+            <h3>Work on this arrangement</h3>
+            <p>
+              Ask about your music or try an edit. Listen to the result before
+              applying it.
+            </p>
+            {[
+              "Vary the rhythm in this clip",
+              "Write a bass line on a new channel",
+              "Explain the harmony here",
+            ].map((text) => (
+              <button
+                key={text}
+                onClick={() => {
+                  setDraft(text);
+                  document
+                    .querySelector<HTMLTextAreaElement>("#chat textarea")
+                    ?.focus();
+                }}
+              >
+                {text}
+                <ArrowUpRight />
+              </button>
+            ))}
+          </div>
         )}
         {list.map((m) => (
           <div key={m.id}>
@@ -125,15 +214,40 @@ export function Messages({
             {replies[m.id] ? (
               <>
                 <small>
-                  {m.provider === "api"
-                    ? "GPT"
-                    : m.provider === "manual"
-                      ? "ChatGPT"
-                      : "Codex · previous session"}
+                  {m.provider === "plan" && m.settings
+                    ? [
+                        m.settings.model,
+                        m.settings.effort && levelName(m.settings.effort),
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")
+                    : m.provider === "api"
+                      ? "GPT"
+                      : m.provider === "manual" || m.provider === "plan"
+                        ? "ChatGPT"
+                        : "Codex · previous session"}
                 </small>
                 <p>{replies[m.id]}</p>
-                {offer?.id === m.id && (
+                {offer?.id === m.id && offer.base === revision && (
                   <>
+                    <p className="proposal">
+                      {[
+                        ...Object.keys(offer.data.changes ?? {}).map(
+                          (k) => k + " → " + offer.data.changes![k],
+                        ),
+                        ...Object.keys(offer.data.clips ?? {}).map(
+                          (id) => "Clip " + id,
+                        ),
+                        ...Object.keys(offer.data.channels ?? {}).map(
+                          (i) => "Channel " + i,
+                        ),
+                        ...(Array.isArray(offer.data.addChannels)
+                          ? offer.data.addChannels.map(
+                              (t) => "New channel · " + t.name,
+                            )
+                          : []),
+                      ].join(" · ")}
+                    </p>
                     <details>
                       <summary>Review changes</summary>
                       <pre>{JSON.stringify(offer.data, null, 2)}</pre>
@@ -149,7 +263,9 @@ export function Messages({
                             audition(
                               mode === "Original" ? original : offer.score,
                               mode,
-                              Object.keys(offer.data.events ?? {}),
+                              offer.data.channels || offer.data.addChannels
+                                ? []
+                                : Object.keys(offer.data.clips ?? {}),
                             )
                           }
                         >
@@ -163,7 +279,12 @@ export function Messages({
                       onClick={() => {
                         if (comparison) audition(original, "", []);
                         fail("");
-                        import.meta.hot!.send("messages:apply", { id: m.id });
+                        if (import.meta.hot)
+                          import.meta.hot.send("messages:apply", { id: m.id });
+                        else {
+                          edit((q) => Object.assign(q, offer.score));
+                          state({ busy: "" });
+                        }
                       }}
                     >
                       Apply changes
@@ -185,9 +306,10 @@ export function Messages({
         className="composer"
         onSubmit={(e) => {
           e.preventDefault();
-          if (!ready || pending || busy || !draft.trim()) return;
+          if (!ready || pending || busy || loadingModels || !draft.trim())
+            return;
           if (comparison) audition(original, "", []);
-          if (!useApi && !prepared) {
+          if (!direct && !prepared) {
             try {
               const text = draft.trim();
               const prompt = promptFor(original, text, context);
@@ -208,19 +330,119 @@ export function Messages({
             }
             return;
           }
-          if (!useApi && !reply.trim()) return;
+          if (!direct && !reply.trim()) return;
           const id = crypto.randomUUID();
           fail("");
+          if (!import.meta.hot && prepared) {
+            try {
+              const result = parseReply(reply);
+              const data = result.proposal
+                ? JSON.parse(result.proposal)
+                : undefined;
+              const next = data
+                ? patch(original, revision, {
+                    ...data,
+                    id,
+                    base: prepared.revision,
+                  })
+                : undefined;
+              setList([
+                ...list,
+                {
+                  id,
+                  provider: "manual",
+                  time: Date.now(),
+                  text: prepared.text,
+                  context: prepared.context,
+                },
+              ]);
+              setReplies({ ...replies, [id]: result.answer });
+              state({
+                busy: "",
+                offer: next
+                  ? { id, base: revision, score: next, data }
+                  : undefined,
+              });
+              setPending(id);
+            } catch (err) {
+              fail(String(err));
+            }
+            return;
+          }
           setPending(id);
           import.meta.hot!.send("messages:add", {
             id,
-            provider: useApi ? "api" : "manual",
-            ...(useApi
+            provider: !direct ? "manual" : plan ? "plan" : "api",
+            settings: plan ? picker.settings : undefined,
+            ...(direct
               ? { eventId, context, revision, text: draft.trim() }
               : { ...prepared, reply }),
           });
         }}
       >
+        {live &&
+          !prepared &&
+          !useApi &&
+          (account.connected ? (
+            <div className="account">
+              <small>ChatGPT · {account.plan || "Connected"}</small>
+              <button
+                type="button"
+                disabled={!!busy}
+                onClick={() => setManual(!manual)}
+              >
+                {manual ? "Use plan" : "Manual"}
+              </button>
+              <button
+                type="button"
+                disabled={connecting || !!busy}
+                onClick={() => {
+                  picker.choose({});
+                  accountAction("logout");
+                }}
+              >
+                Sign out
+              </button>
+            </div>
+          ) : account.waiting ? (
+            <div className="account">
+              {account.url ? (
+                <a href={account.url} target="_blank" rel="noreferrer">
+                  Continue sign-in ↗
+                </a>
+              ) : (
+                <small>Waiting for sign-in…</small>
+              )}
+              <button type="button" onClick={() => accountAction("cancel")}>
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <>
+              <button
+                type="button"
+                className="signin"
+                disabled={connecting}
+                onClick={() => {
+                  setManual(false);
+                  accountAction("login");
+                }}
+              >
+                <LogIn />
+                {connecting ? "Connecting…" : "Sign in with ChatGPT"}
+              </button>
+              <small>
+                {account.error ||
+                  "Use your ChatGPT plan through Codex. Plan limits apply. You can also copy a prompt below."}
+              </small>
+            </>
+          ))}
+        {!live && (
+          <small>
+            For ChatGPT sign-in, run Midial locally with npm start. Copy and
+            paste also works here.
+          </small>
+        )}
         {api && (
           <label>
             <input
@@ -263,7 +485,7 @@ export function Messages({
             <textarea
               autoFocus
               aria-label="Message for GPT"
-              placeholder="How could I make this chord sound more bittersweet?"
+              placeholder="Ask about this clip or describe an edit…"
               rows={3}
               maxLength={2000}
               disabled={!!pending}
@@ -286,32 +508,62 @@ export function Messages({
           </>
         )}
         {error && <p role="alert">{error}</p>}
-        <button
-          className="raised"
-          disabled={
-            !ready ||
-            !!pending ||
-            !!busy ||
-            (prepared ? !reply.trim() : !draft.trim())
-          }
-        >
-          <Send />
-          {!ready
-            ? "Waiting for score sync"
-            : pending
-              ? "Saving…"
-              : busy
-                ? "Thinking…"
-                : useApi
-                  ? "Send"
-                  : prepared
-                    ? "Load reply"
-                    : "Copy ChatGPT prompt"}
-        </button>
+        {plan && picker.stale && (
+          <small role="status">
+            Saved settings unavailable. Using the default model.
+          </small>
+        )}
+        {plan && picker.models?.length === 0 && (
+          <small role="status">
+            Model list unavailable. Send with the default model or retry.
+          </small>
+        )}
+        <div className="chat-send">
+          {plan && (
+            <ModelPicker picker={picker} disabled={!!pending || !!busy} />
+          )}
+          {busy && list.some((m) => m.id === busy && m.provider === "plan") ? (
+            <button
+              type="button"
+              className="raised"
+              aria-label="Stop reply"
+              onClick={() => import.meta.hot?.send("plan:stop", { id: busy })}
+            >
+              <Square fill="currentColor" />
+              Stop
+            </button>
+          ) : (
+            <button
+              className="raised"
+              disabled={
+                !ready ||
+                loadingModels ||
+                !!pending ||
+                !!busy ||
+                (prepared ? !reply.trim() : !draft.trim())
+              }
+            >
+              {direct || prepared ? <Send /> : <Copy />}
+              {!ready
+                ? "Waiting for score sync"
+                : pending
+                  ? "Saving…"
+                  : busy
+                    ? "Thinking…"
+                    : direct
+                      ? "Send"
+                      : prepared
+                        ? "Load reply"
+                        : "Copy ChatGPT prompt"}
+            </button>
+          )}
+        </div>
         <small>
           {useApi
             ? "Send shares the score and recent API messages with OpenAI. API billing applies."
-            : "The prompt includes your score and question. Nothing is sent automatically."}
+            : plan
+              ? "Send shares this project and up to eight recent plan exchanges with OpenAI via Codex."
+              : "The prompt includes your score and question. Nothing is sent automatically."}
         </small>
       </form>
     </section>

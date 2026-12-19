@@ -1,5 +1,8 @@
+import { starter as demo, performanceProject } from "./src/session.ts";
 import { defineConfig } from "vite";
-import { askGPT } from "./gpt.ts";
+import { PlanChat } from "./codex.ts";
+import { validateSettings, type PlanModel } from "./src/modelSettings.ts";
+import { askGPT, question } from "./gpt.ts";
 import { parseReply, type Reply } from "./src/chat.ts";
 import {
   existsSync,
@@ -11,8 +14,8 @@ import {
 } from "node:fs";
 import { resolve } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
-import { read, emptyProject, summary, type Project } from "./src/music.ts";
-import { patch } from "./src/patch.ts";
+import { read, summary, type Session as Project } from "./src/session.ts";
+import { patch } from "./src/sessionPatch.ts";
 import { midi } from "./src/midi.ts";
 
 const hash = (data: string) => createHash("sha256").update(data).digest("hex");
@@ -49,7 +52,7 @@ export default defineConfig({
           inbox = resolve(dir, "edit.json"),
           session = resolve(dir, "session.json");
         if (!existsSync(file) && !existsSync(file + ".bak"))
-          writeFileSync(file, encode(emptyProject()), { flag: "wx" });
+          writeFileSync(file, encode(demo()), { flag: "wx" });
         let version = "",
           error = "",
           raw = "",
@@ -72,7 +75,7 @@ export default defineConfig({
             JSON.stringify(
               {
                 revision: version,
-                selectedEventId: selected || null,
+                selectedClipId: selected || null,
                 error: error || null,
                 lastEdit,
               },
@@ -96,7 +99,10 @@ export default defineConfig({
             const next = source(file);
             if (next === raw && !error && version) return;
             const project = read(next);
-            atomic(resolve(dir, "project.mid"), midi(project));
+            atomic(
+              resolve(dir, "project.mid"),
+              midi(performanceProject(project)),
+            );
             atomic(resolve(dir, "summary.txt"), summary(project));
             if (raw && next !== raw) atomic(file + ".bak", raw);
             raw = next;
@@ -122,6 +128,10 @@ export default defineConfig({
           const data = encode(project);
           if (source(file) !== raw)
             throw Error("File changed during save. Retry.");
+          if (JSON.parse(raw.replace(/^\uFEFF/, "")).schemaVersion < 3) {
+            const old = file + ".pre-v3.bak";
+            if (!existsSync(old)) writeFileSync(old, raw, { flag: "wx" });
+          }
           atomic(file, data);
           return hash(data);
         }
@@ -141,6 +151,91 @@ export default defineConfig({
           process.env.MIDIAL_DIR === ".smoke-live";
         const api =
           mock || (!process.env.MIDIAL_DIR && !!process.env.OPENAI_API_KEY);
+        const plan = new PlanChat((state) =>
+          server.ws.send("plan:state", state),
+        );
+        server.httpServer.once("close", () => plan.close());
+        let simulated = false;
+        let listedModels: PlanModel[] = [];
+        server.ws.on("plan:models", async (_, client) => {
+          try {
+            if (mock ? !simulated : !(await plan.status()).connected)
+              throw Error("Sign in to load models.");
+            listedModels = mock
+              ? [
+                  {
+                    model: "studio",
+                    name: "Studio",
+                    isDefault: true,
+                    defaultEffort: "medium",
+                    levels: [
+                      {
+                        effort: "low",
+                        description: "Quick responses for simple edits",
+                      },
+                      {
+                        effort: "medium",
+                        description: "Balances speed and reasoning depth",
+                      },
+                      {
+                        effort: "high",
+                        description: "More time for complex arrangements",
+                      },
+                      {
+                        effort: "xhigh",
+                        description: "Extra reasoning for the hardest tasks",
+                      },
+                    ],
+                    speeds: [
+                      {
+                        id: "priority",
+                        name: "Fast",
+                        description: "Increased usage",
+                      },
+                    ],
+                  },
+                  {
+                    model: "mini",
+                    name: "Mini",
+                    isDefault: false,
+                    defaultEffort: "low",
+                    levels: [
+                      { effort: "low", description: "Quick responses" },
+                      { effort: "high", description: "More reasoning" },
+                    ],
+                    speeds: [],
+                  },
+                ]
+              : await plan.models();
+            client.send("plan:models", { models: listedModels });
+          } catch {
+            client.send("plan:models", { models: [] });
+          }
+        });
+        server.ws.on("plan:account", async ({ action }, client) => {
+          try {
+            if (mock) {
+              if (action === "login") simulated = true;
+              if (action === "logout") simulated = false;
+              client.send("plan:state", { connected: simulated, plan: "test" });
+              return;
+            }
+            if (action === "login") {
+              const url = await plan.login();
+              client.send("plan:login", { url });
+              return;
+            }
+            if (action === "cancel") await plan.cancel();
+            if (action === "logout" && !busy) await plan.logout();
+            client.send("plan:state", await plan.status());
+          } catch (err) {
+            client.send("plan:state", { connected: false, error: String(err) });
+          }
+        });
+        let planRequest = "";
+        server.ws.on("plan:stop", ({ id }) => {
+          if (id && planRequest === id) void plan.interrupt();
+        });
         function chatState() {
           return { api, busy, offer: offer?.base === version ? offer : null };
         }
@@ -172,6 +267,7 @@ export default defineConfig({
         ) {
           const msg = list.at(-1);
           busy = msg.id;
+          if (msg.provider === "plan") planRequest = msg.id;
           offer = null;
           broadcast();
           try {
@@ -183,15 +279,26 @@ export default defineConfig({
                 (mock
                   ? {
                       answer: "Try a pedal tone",
-                      proposal:
-                        '{"changes":{"tempo":103},"events":{"c1":{"notes":[{"pitch":69}]}}}',
+                      proposal: JSON.stringify({
+                        changes: { tempo: 103 },
+                        clips: score.channels[0].clips.length
+                          ? {
+                              [score.channels[0].clips[0].id]: {
+                                notes: [{ pitch: 69, length: 240 }],
+                              },
+                            }
+                          : undefined,
+                      }),
                     }
-                  : await askGPT(
-                      score,
-                      list,
-                      readReplies().map,
-                      controller.signal,
-                    ));
+                  : msg.provider === "plan"
+                    ? await plan.ask(
+                        question(score, list, readReplies().map),
+                        msg.settings,
+                      )
+                    : await askGPT(
+                        question(score, list, readReplies().map),
+                        controller.signal,
+                      ));
               reply = result.answer;
               if (result.proposal) {
                 try {
@@ -230,6 +337,7 @@ export default defineConfig({
             server.ws.send("messages:error", String(e));
           } finally {
             busy = "";
+            planRequest = "";
             broadcast();
           }
         }
@@ -260,7 +368,11 @@ export default defineConfig({
               data.reply.length <= 120000
                 ? parseReply(data.reply)
                 : undefined;
-            if (!manual && (data.provider !== "api" || !api))
+            if (
+              !manual &&
+              data.provider !== "plan" &&
+              (data.provider !== "api" || !api)
+            )
               throw Error("Choose a configured chat provider.");
             if (!/^[a-f0-9-]{36}$/.test(id))
               throw Error("Refresh Midial before sending.");
@@ -281,6 +393,10 @@ export default defineConfig({
                 context,
                 eventId,
                 provider: data.provider,
+                settings:
+                  data.provider === "plan" && data.settings !== undefined
+                    ? validateSettings(listedModels, data.settings)
+                    : undefined,
                 revision: version,
                 time: Date.now(),
               });

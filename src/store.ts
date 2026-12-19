@@ -1,14 +1,16 @@
 import { useSyncExternalStore } from "react";
 import {
-  switchTrack,
+  starter,
+  clipProject,
+  requireClip,
   read,
-  check,
-  emptyProject,
-  type Project,
-} from "./music.ts";
+  validate as check,
+  type Session as Project,
+} from "./session.ts";
+import type { Project as ClipProject } from "./music.ts";
 const hot = import.meta.hot;
 const cache = hot ? "midial-live-draft" : "midial-local";
-let p = emptyProject(),
+let p = starter(),
   base = "",
   pending = "",
   dirty = false,
@@ -111,33 +113,19 @@ export function edit(fn: (q: Project) => void, recordHistory = true) {
   changed(q);
   return q;
 }
-export function selectTrack(index: number) {
-  if (index === (p.selectedTrack ?? 0)) return p;
-  const next = trackProject(p, index);
-  changed(next);
-  return next;
-}
-export function trackProject(project: Project, index: number) {
-  if ((project.selectedTrack ?? 0) === index) return project;
-  const next = { ...project, tracks: structuredCloneMetadata(project) };
-  switchTrack(next, index);
-  return next;
-}
-function structuredCloneMetadata(project: Project): Project["tracks"] {
-  return project.tracks.map((t) =>
-    typeof t === "string" ? t : { ...t },
-  ) as Project["tracks"];
-}
-export function editTrack(index: number, fn: (q: Project) => void) {
-  return trackProject(
-    edit((q) => {
-      const old = q.selectedTrack ?? 0;
-      switchTrack(q, index);
-      fn(q);
-      switchTrack(q, old);
-    }),
-    index,
-  );
+
+export function editClip(project: ClipProject, fn: (q: ClipProject) => void) {
+  const id = project.events[0].id;
+  const updated = edit((s) => {
+    const { clip } = requireClip(s, id);
+    const local = clipProject(s, clip);
+    fn(local);
+    const next = local.events[0];
+    clip.notes = next.notes;
+    clip.duration = next.duration;
+    clip.velocity = next.velocity;
+  });
+  return clipProject(updated, requireClip(updated, id).clip);
 }
 export function historyStep(redo = false) {
   const next = (redo ? future : past).pop();

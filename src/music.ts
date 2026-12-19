@@ -32,9 +32,18 @@ export type Project = {
   tracks: ["Guitar"] | Track[];
   events: Chord[];
 };
+export type MidiInput = {
+  from: number;
+  transpose: number;
+  delay: number;
+  velocity: number;
+};
 export type Track = {
+  input?: MidiInput;
   name: string;
   sound?: string;
+  volume?: number;
+  pan?: number;
   muted?: boolean;
   solo?: boolean;
   events?: Chord[];
@@ -71,12 +80,47 @@ export function lanes(p: Project) {
     score: track.events ? { ...p, events: track.events } : p,
   }));
 }
+// MIDI is tapped before the monitor controls. An instrument may receive from
+// one other track. A source can drive many destinations or a chain.
+export function outputLanes(p: Project) {
+  const channels = lanes(p);
+  type Sound = ReturnType<typeof sounds>[number];
+  const cache = new Map<number, Sound[]>();
+  function render(index: number): Sound[] {
+    const saved = cache.get(index);
+    if (saved) return saved;
+    const { score, track } = channels[index];
+    const input = track.input;
+    const result = active(score).flatMap((c) => sounds(score, c));
+    if (input)
+      for (const n of render(input.from)) {
+        result.push({
+          ...n,
+          start: n.start + input.delay,
+          pitch: n.pitch + input.transpose,
+          velocity: Math.max(
+            1,
+            Math.min(127, Math.round((n.velocity * input.velocity) / 100)),
+          ),
+        });
+      }
+    cache.set(index, result);
+    return result;
+  }
+  return channels.map((channel) => ({
+    ...channel,
+    notes: render(channel.index),
+  }));
+}
 export function performance(p: Project) {
-  return lanes(p).flatMap(({ score, track, audible }) =>
+  return outputLanes(p).flatMap(({ track, audible, notes }) =>
     audible
-      ? active(score).flatMap((c) =>
-          sounds(score, c).map((n) => ({ ...n, sound: track.sound })),
-        )
+      ? notes.map((n) => ({
+          ...n,
+          sound: track.sound,
+          volume: track.volume,
+          pan: track.pan,
+        }))
       : [],
   );
 }
@@ -96,7 +140,7 @@ export const tab = (c: Chord, t = attacks(c)[0] ?? 0) =>
     (_, s) =>
       c.notes.find((n) => n.string === s && ringing(n, t))?.fret ?? null,
   );
-export const bar = (p: Project) =>
+export const bar = (p: Pick<Project, "ppq" | "timeSignature">) =>
   (p.ppq * p.timeSignature[0] * 4) / p.timeSignature[1];
 export function blank(
   id = crypto.randomUUID() as string,
@@ -205,6 +249,14 @@ export function check(p: Project) {
         track.name.length > 80 ||
         (track.sound !== undefined &&
           (typeof track.sound !== "string" || track.sound.length > 80)) ||
+        (track.input !== undefined &&
+          (!track.input ||
+            !int(track.input.from, 0, p.tracks.length - 1) ||
+            !int(track.input.delay, 0, 1000000) ||
+            !int(track.input.transpose, -48, 48) ||
+            !int(track.input.velocity, 1, 200))) ||
+        (track.volume !== undefined && !int(track.volume, 0, 100)) ||
+        (track.pan !== undefined && !int(track.pan, -100, 100)) ||
         [track.solo, track.muted].some(
           (x) => x !== undefined && typeof x !== "boolean",
         ) ||
@@ -281,6 +333,28 @@ export function check(p: Project) {
           ? at + n.length
           : c.start + duration(p, p.events.indexOf(c));
       }
+  }
+  if (p.schemaVersion === 2 && parts(p).some((t) => t.input)) {
+    for (const track of parts(p)) {
+      const seen = new Set<Track>();
+      let current = track;
+      while (current.input) {
+        if (seen.has(current))
+          throw Error(
+            "This MIDI route would form a loop. Choose another source.",
+          );
+        seen.add(current);
+        current = parts(p)[current.input.from];
+      }
+    }
+    for (const lane of outputLanes(p)) {
+      if (lane.notes.some((n) => n.pitch < 0 || n.pitch > 127))
+        throw Error(
+          "Route to " +
+            lane.track.name +
+            " would exceed the MIDI pitch range. Reduce transpose.",
+        );
+    }
   }
   const last = p.events.at(-1)!;
   if (
@@ -455,6 +529,9 @@ export function analyze(c: Chord) {
   };
 }
 export function sounds(p: Project, c: Chord) {
+  return timedNotes(p, c).map(({ note: _, ...sound }) => sound);
+}
+export function timedNotes(p: Project, c: Chord) {
   const d = duration(p, p.events.indexOf(c));
   const sorted = [...c.notes].sort(
     (a, b) =>
@@ -472,6 +549,7 @@ export function sounds(p: Project, c: Chord) {
       onset(n) + Math.abs(c.strum ?? 0) * (i - first),
     );
     return {
+      note: n,
       pitch: n.pitch,
       start: c.start + offset,
       length: end - offset,
